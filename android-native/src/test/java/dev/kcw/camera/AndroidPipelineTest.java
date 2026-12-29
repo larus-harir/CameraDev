@@ -115,6 +115,8 @@ public class AndroidPipelineTest {
     }
 
     @Test public void consecutiveShotsAreUnique() {
+        assertTrue(PhotoFiles.target(context,false).getName().startsWith("IMG_"));
+        assertTrue(PhotoFiles.target(context,true).getName().startsWith("VID_"));
         assertNotEquals(PhotoFiles.target(context,false),PhotoFiles.target(context,false));
     }
 

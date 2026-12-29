@@ -19,7 +19,7 @@
         android:maxSdkVersion="32" />
 
     <application
-        android:label="flutter_application_1"
+        android:label="무제"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
 

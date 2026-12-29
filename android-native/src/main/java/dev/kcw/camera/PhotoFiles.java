@@ -22,7 +22,7 @@ final class PhotoFiles {
     };
 
     static File target(Context context, boolean video) {
-        return new File(context.getFilesDir(), "GYEOL_" + System.currentTimeMillis() + "_"
+        return new File(context.getFilesDir(), (video ? "VID_" : "IMG_") + System.currentTimeMillis() + "_"
                 + UUID.randomUUID().toString().substring(0,8) + (video ? ".mp4" : ".jpg"));
     }
 
@@ -76,11 +76,11 @@ final class PhotoFiles {
         row.put(DISPLAY_NAME, source.getName());
         row.put(MIME_TYPE,video ? "video/mp4" : "image/jpeg");
         if (Build.VERSION.SDK_INT >= 29) {
-            row.put(RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/Gyeol");
+            row.put(RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/Untitled");
             row.put(IS_PENDING,1);
         } else {
             File directory = new File(Environment.getExternalStoragePublicDirectory(
-                    Environment.DIRECTORY_DCIM),"Gyeol");
+                    Environment.DIRECTORY_DCIM),"Untitled");
             if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("DCIM");
             row.put(DATA,new File(directory,source.getName()).getAbsolutePath());
         }

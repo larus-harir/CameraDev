@@ -31,4 +31,4 @@ cd android-native
 ./gradlew installDebug
 ```
 
-Windows에서는 gradlew.bat을 사용합니다. 결과물은 `android-native/build/outputs/apk/debug/DailyCamera-debug.apk`입니다. 서명 키는 저장소에 포함하지 않습니다. [촬영 기획과 실기기 검수표](docs/camera-planner.md)를 참고하세요.
+Windows에서는 gradlew.bat을 사용합니다. 결과물은 `android-native/build/outputs/apk/debug/Untitled-debug.apk`입니다. 서명 키는 저장소에 포함하지 않습니다. [촬영 기획과 실기기 검수표](docs/camera-planner.md)를 참고하세요.

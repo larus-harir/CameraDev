@@ -25,7 +25,7 @@ class PhotoStorageService {
     }
     await _ensureAccess();
 
-    final filename = name ?? 'Vintage_${DateTime.now().microsecondsSinceEpoch}.jpg';
+    final filename = name ?? 'IMG_${DateTime.now().microsecondsSinceEpoch}.jpg';
     // Persist bytes only once on the Dart side. Gal imports from this file.
     // Avoid Gal.putImageBytes followed by a second app-directory write.
     final appDir = await getApplicationDocumentsDirectory();
@@ -81,7 +81,7 @@ class PhotoStorageService {
       final folder = Directory(p.join(docs.path, 'captures'));
       await folder.create(recursive: true);
       final filename = name ??
-          'Vintage_${DateTime.now().microsecondsSinceEpoch}.mp4';
+          'VID_${DateTime.now().microsecondsSinceEpoch}.mp4';
       try {
         await File(publishingPath).copy(p.join(folder.path, filename));
       } catch (_) {}
