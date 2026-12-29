@@ -82,6 +82,9 @@ class CameraService {
           imageFormatGroup: ImageFormatGroup.jpeg,
         );
         await next.initialize();
+        // camera_android starts each Camera2 session in AUTO. Never expose
+        // the controller to the shutter before OFF has reached the session.
+        await next.setFlashMode(FlashMode.off);
         final minimum = await next.getMinZoomLevel();
         final maximum = await next.getMaxZoomLevel();
         await next.setZoomLevel(1.0.clamp(minimum, maximum).toDouble());

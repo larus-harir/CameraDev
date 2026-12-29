@@ -90,7 +90,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   DateTime _lastZoomCommand = DateTime.fromMillisecondsSinceEpoch(0);
   int _zoomCommandDurationMs = 0;
   bool _timerCancelled = false;
-  FlashMode _flash = FlashMode.off;
+  FlashMode get _flash => _camera.controller?.value.flashMode ?? FlashMode.off;
   int _timer = 0, _countdown = 0;
   String _photoRatio = '4:3';
   String _videoRatio = '16:9';
@@ -245,7 +245,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       await _camera.switchCamera();
       if (_pageDisposed || _background || epoch != _cameraEpoch) return;
       _syncZoom();
-      _flash = FlashMode.off;
     } catch (e) {
       if (!_background) _message('카메라 전환 실패: $e');
     } finally {
@@ -269,7 +268,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         : photoModes[(photoModes.indexOf(_flash) + 1) % photoModes.length];
     try {
       await _camera.setFlash(next);
-      if (mounted) setState(() => _flash = next);
+      if (mounted) setState(() {});
     } catch (_) {
       _message('이 카메라는 해당 플래시 모드를 지원하지 않습니다.');
     }
@@ -565,7 +564,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       await _camera.configureVideo(enabled: enabled, microphone: _microphone);
       if (_pageDisposed || _background || epoch != _cameraEpoch) return;
       _syncZoom();
-      _flash = FlashMode.off;
       if (mounted) setState(() => _videoMode = enabled);
     } catch (e) {
       if (!_background) _message('촬영 모드 변경 실패: $e');
@@ -1189,7 +1187,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       await _camera.selectLens(selected.id);
       if (_pageDisposed || _background || epoch != _cameraEpoch) return;
       _syncZoom();
-      _flash = FlashMode.off;
       debugPrint('[PhysicalLens] UI switched to camera ID ${selected.id}');
     } catch (e) {
       if (!_background) _message('렌즈 전환 실패: $e');

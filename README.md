@@ -18,3 +18,17 @@ Flutter를 이용한 개인 카메라 앱 개발 프로젝트.
 첫 번째 바이브 코딩 프로젝트.
 
 AI의 도움을 받아 직접 구상하고 개발하면서, 이것저것 시도해 보는 중이다.
+
+### Android 촬영 검수판
+
+전면 재설계한 Android 앱은 [android-native](android-native)에서 빌드합니다. 기존 Flutter 프로젝트의 실행 경로는 유지됩니다. 두 앱의 테스트 설치 ID가 달라 비교할 수 있습니다.
+
+JDK 17, Android SDK Platform 36과 Build Tools 35.0.0이 필요합니다. Android Studio에서 해당 폴더를 열거나 ANDROID_HOME을 지정하고 실행합니다.
+
+```sh
+cd android-native
+./gradlew testDebugUnitTest lintDebug assembleDebug
+./gradlew installDebug
+```
+
+Windows에서는 gradlew.bat을 사용합니다. 결과물은 `android-native/build/outputs/apk/debug/DailyCamera-debug.apk`입니다. 서명 키는 저장소에 포함하지 않습니다. [촬영 기획과 실기기 검수표](docs/camera-planner.md)를 참고하세요.
