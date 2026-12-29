@@ -4,6 +4,7 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
 import android.os.Build;
 import android.util.Size;
+import android.util.SizeF;
 import androidx.annotation.OptIn;
 import androidx.camera.camera2.interop.*;
 import androidx.camera.core.*;
@@ -17,29 +18,61 @@ import static androidx.camera.core.ImageCapture.*;
 
 @OptIn(markerClass = ExperimentalCamera2Interop.class)
 final class CameraSession {
-    record Lens(CameraInfo info, String id, String physical, String description) {}
+    record Lens(CameraInfo info, String id, String physical, float factor, String description) {
+        String title() {
+            if (factor <= 0) return "추가 렌즈";
+            if (physical == null && factor == 1) return "기본";
+            String type = factor < .82f ? "초광각" : factor > 1.45f ? "망원" : "광각";
+            return type + String.format(Locale.US,"  ≈%.1f×",factor);
+        }
+    }
+
+    // Compare field of view, not focal lengths alone. A physical output is
+    // requested explicitly only on a lens tap. Pinching stays on one graph.
+    static float equivalent(float mm, float sensorWidth) {
+        return mm > 0 && sensorWidth > 0 ? mm * 36 / sensorWidth : 0;
+    }
+
+    private static float equivalent(Camera2CameraInfo metadata) {
+        SizeF sensor = metadata.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        float[] mm = metadata.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        return sensor == null || mm == null || mm.length == 0 ? 0 : equivalent(mm[0],sensor.getWidth());
+    }
 
     static List<Lens> cameras(ProcessCameraProvider provider, int facing) {
         List<Lens> list = new ArrayList<>();
+        float base = 0;
         for (CameraInfo info : provider.getAvailableCameraInfos()) {
             if (info.getLensFacing() != facing) continue;
             Camera2CameraInfo metadata = Camera2CameraInfo.from(info);
             String id = metadata.getCameraId();
-            list.add(new Lens(info,id,null,(list.isEmpty() ? "기본" : "카메라") + "  ·  " + id + focal(metadata)));
-            if (Build.VERSION.SDK_INT >= 29) {
-                for (CameraInfo physical : info.getPhysicalCameraInfos()) {
+            float eq = equivalent(metadata);
+            if (list.isEmpty()) base = eq;
+            float factor = list.isEmpty() ? 1 : base > 0 ? eq/base : 0;
+            list.add(new Lens(info,id,null,factor,"카메라 " + id + focal(eq)));
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            Set<String> seen = new HashSet<>();
+            for (Lens lens : list) seen.add(lens.id);
+            for (Lens parent : new ArrayList<>(list)) {
+                List<Lens> children = new ArrayList<>();
+                for (CameraInfo physical : parent.info.getPhysicalCameraInfos()) {
                     Camera2CameraInfo sensor = Camera2CameraInfo.from(physical);
                     String inner = sensor.getCameraId();
-                    list.add(new Lens(info,id,inner,"센서  " + id + "/" + inner + focal(sensor)));
+                    if (!seen.add(inner)) continue;
+                    float eq = equivalent(sensor);
+                    children.add(new Lens(parent.info,parent.id,inner,base > 0 ? eq/base : 0,
+                            "센서 " + parent.id + "/" + inner + focal(eq)));
                 }
+                children.sort(Comparator.comparing(Lens::physical));
+                list.addAll(children);
             }
         }
         return list;
     }
 
-    private static String focal(Camera2CameraInfo metadata) {
-        float[] mm = metadata.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
-        return mm == null || mm.length == 0 ? "" : String.format(Locale.US,"     %.1f mm",mm[0]);
+    private static String focal(float eq) {
+        return eq > 0 ? String.format(Locale.US,"   환산 약 %.0f mm",eq) : "";
     }
 
     static List<Integer> modes(boolean flash, int[] aeModes) {
@@ -60,6 +93,7 @@ final class CameraSession {
         if (max <= min) return stops;
         if (min < 1) stops.add(min);
         for (float x : new float[]{1,2,3,5}) if (x >= min && x <= max) stops.add(x);
+        if (!stops.contains(min)) stops.add(0,min);
         if (stops.size() < 2 && !stops.contains(max)) stops.add(max);
         return stops;
     }

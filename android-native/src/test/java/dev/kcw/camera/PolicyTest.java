@@ -49,4 +49,29 @@ public class PolicyTest {
             assertEquals(noir[k],noir[10+k],0);
         }
     }
+
+    @Test public void calibratedLensFieldAndPinchStops() {
+        assertEquals(24f,CameraSession.equivalent(4f,6f),.001f);
+        assertEquals(0,CameraSession.equivalent(4f,0),.001f);
+        assertEquals(2f,CameraControls.slide(1,1,.6f,10),.001f);
+        assertEquals(.6f,CameraControls.slide(1,-1,.6f,10),.001f);
+        assertEquals(10f,CameraControls.slide(2,4,.6f,10),.001f);
+        assertEquals("0.63",CameraControls.format(.63f));
+        assertEquals("10",CameraControls.format(10));
+        assertEquals("2.5",CameraControls.format(2.5f));
+    }
+
+    @Test public void stylesMatchTheOriginalCatalog() {
+        String[] labels = {"원본","S · Crisp","C · Portrait","N · Vivid","My Lightroom 01",
+                "Blue Hour","Amber 98","Noir 400"};
+        assertEquals(labels.length,Look.values().length);
+        for (Look style : Look.values()) {
+            assertEquals(labels[style.ordinal()],style.label);
+            assertEquals(style.ordinal()>=4,style.film());
+        }
+        assertEquals(-16,Look.BLUE.vignette,0);
+        assertEquals(14,Look.AMBER.grain,0);
+        assertEquals(25,Look.NOIR.grain,0);
+        assertEquals(-5.54f,Look.LIGHTROOM.matrix(100)[4],.001f);
+    }
 }

@@ -27,11 +27,11 @@ final class PhotoFiles {
     }
 
     // Preserve the transformed CameraX JPEG byte for byte unless a color change was asked for.
-    static File render(File input, float[] matrix) throws IOException {
-        if (matrix == null) return input;
+    static File render(File input, Recipe recipe) throws IOException {
+        if (recipe == null || recipe.clean()) return input;
         File output = new File(input.getParentFile(), input.getName().replace(".jpg", "_color.jpg"));
         try {
-            writeColor(input,output,matrix);
+            writeColor(input,output,recipe);
             return output;
         } catch (IOException | RuntimeException | OutOfMemoryError error) {
             output.delete();
@@ -39,23 +39,14 @@ final class PhotoFiles {
         }
     }
 
-    private static void writeColor(File input, File output, float[] matrix) throws IOException {
+    private static void writeColor(File input, File output, Recipe recipe) throws IOException {
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inMutable = true;
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
         Bitmap image = BitmapFactory.decodeFile(input.getPath(), opts);
         if (image == null) throw new IOException("JPEG decode");
         try (FileOutputStream stream = new FileOutputStream(output)) {
-            // Only one full-size buffer. The scratch strip avoids aliasing the destination.
-            Bitmap strip = Bitmap.createBitmap(image.getWidth(),64,Bitmap.Config.ARGB_8888);
-            Canvas scratch = new Canvas(strip), canvas = new Canvas(image);
-            Paint paint = new Paint();
-            paint.setColorFilter(new ColorMatrixColorFilter(matrix));
-            for (int top = 0; top < image.getHeight(); top += strip.getHeight()) {
-                scratch.drawBitmap(image,0,-top,paint);
-                canvas.drawBitmap(strip,0,top,null);
-            }
-            strip.recycle();
+            recipe.apply(image,new ExifInterface(input));
             if (!image.compress(Bitmap.CompressFormat.JPEG,97,stream)) throw new IOException("JPEG encode");
         } finally {
             image.recycle();
@@ -66,6 +57,24 @@ final class PhotoFiles {
             if (value != null) to.setAttribute(key,value);
         }
         to.saveAttributes();
+    }
+
+    static Bitmap sample(File file,int size) {
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getPath(),opts);
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = 1;
+            while (Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize > size) opts.inSampleSize *= 2;
+            Bitmap bitmap = BitmapFactory.decodeFile(file.getPath(),opts);
+            if (bitmap == null) return null;
+            ExifInterface info = new ExifInterface(file);
+            Matrix transform = new Matrix();
+            if (info.isFlipped()) transform.postScale(-1,1);
+            transform.postRotate(info.getRotationDegrees());
+            return Bitmap.createBitmap(bitmap,0,0,bitmap.getWidth(),bitmap.getHeight(),transform,true);
+        } catch (IOException | RuntimeException | OutOfMemoryError e) { return null; }
     }
 
     static Uri publish(ContentResolver resolver, File source) throws IOException {
@@ -117,7 +126,13 @@ final class PhotoFiles {
         }
         try (InputStream in = resolver.openInputStream(uri)) {
             BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = 8;
+            opts.inJustDecodeBounds = true;
+            try (InputStream bounds = resolver.openInputStream(uri)) {
+                BitmapFactory.decodeStream(bounds,null,opts);
+            }
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = 1;
+            while (Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize > 360) opts.inSampleSize *= 2;
             Bitmap bitmap = BitmapFactory.decodeStream(in,null,opts);
             if (bitmap == null) return null;
             try (InputStream exif = resolver.openInputStream(uri)) {

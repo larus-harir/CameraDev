@@ -10,8 +10,8 @@ android {
         applicationId 'com.example.flutter_application_1'
         minSdk 24
         targetSdk 35
-        versionCode 3
-        versionName '1.1.0'
+        versionCode 4
+        versionName '1.2.0'
     }
     buildTypes {
         debug { applicationIdSuffix '.daily' }
@@ -24,6 +24,8 @@ android {
 }
 
 dependencies {
+    implementation 'androidx.media3:media3-transformer:1.9.0'
+    implementation 'androidx.media3:media3-effect:1.9.0'
     implementation 'androidx.activity:activity:1.10.1'
     implementation 'androidx.exifinterface:exifinterface:1.4.2'
     ['camera-core', 'camera-camera2', 'camera-lifecycle', 'camera-view', 'camera-video'].each {

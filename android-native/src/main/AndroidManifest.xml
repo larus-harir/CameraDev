@@ -8,6 +8,8 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <application android:theme="@style/CameraTheme" android:icon="@drawable/iris"
         android:label="무제" android:allowBackup="false">
+        <activity android:name=".GalleryActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout"/>
         <activity android:name=".CameraActivity" android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout"
             android:launchMode="singleTop">

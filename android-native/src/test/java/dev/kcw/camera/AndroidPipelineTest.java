@@ -36,25 +36,88 @@ public class AndroidPipelineTest {
         tags.setAttribute(ExifInterface.TAG_MODEL,"sample");
         tags.saveAttributes();
         byte[] before = Files.readAllBytes(file.toPath());
-        assertSame(file,PhotoFiles.render(file,Look.CLEAN.matrix(100)));
-        File edited = PhotoFiles.render(file,Look.NOIR.matrix(100));
+        assertSame(file,PhotoFiles.render(file,new Recipe(Look.CLEAN,100,false,false,0,1)));
+        File edited = PhotoFiles.render(file,new Recipe(Look.NOIR,100,true,false,0,1));
         assertArrayEquals(before,Files.readAllBytes(file.toPath()));
         Bitmap photo = BitmapFactory.decodeFile(edited.getPath());
         assertEquals(4032,photo.getWidth());
         assertEquals(3024,photo.getHeight());
         for (int y : new int[]{0,63,64,3023}) {
             int pixel = photo.getPixel(15,y);
-            assertEquals(126,Color.red(pixel),4);
+            assertTrue(Color.red(pixel)>60 && Color.red(pixel)<135);
             assertEquals(Color.blue(pixel),Color.red(pixel),2);
         }
+        int sum = 0;
+        for (int y=1500;y<1516;y++) for(int x=2000;x<2016;x++) sum+=Color.red(photo.getPixel(x,y));
+        assertEquals(104,sum/256f,4);
         assertEquals(90,new ExifInterface(edited).getRotationDegrees());
         assertEquals("sample",new ExifInterface(edited).getAttribute(ExifInterface.TAG_MODEL));
+    }
+
+    @Test public void grainAndToneAreRepeatableAndLooksDiffer() {
+        Bitmap original = Bitmap.createBitmap(256,120,Bitmap.Config.ARGB_8888);
+        for (int x=0;x<256;x++) for (int y=0;y<120;y++)
+            original.setPixel(x,y,Color.rgb(x,y*2,255-x));
+        java.util.Set<Integer> rendered = new java.util.HashSet<>();
+        for (Look look : Look.values()) {
+            Recipe style = new Recipe(look,100,look.film(),false,0,1);
+            Bitmap a = original.copy(Bitmap.Config.ARGB_8888,true);
+            Bitmap b = original.copy(Bitmap.Config.ARGB_8888,true);
+            style.apply(a,null);
+            style.apply(b,null);
+            assertTrue(a.sameAs(b));
+            int[] pixels = new int[256*120];
+            a.getPixels(pixels,0,256,0,0,256,120);
+            assertTrue(look.name(),rendered.add(java.util.Arrays.hashCode(pixels)));
+        }
+        Bitmap gray = original.copy(Bitmap.Config.ARGB_8888,true);
+        gray.eraseColor(Color.GRAY);
+        new Recipe(Look.NOIR,100,true,false,0,1).apply(gray,null);
+        int min=255,max=0;
+        for(int x=100;x<150;x++) {
+            int luma=Color.red(gray.getPixel(x,60));
+            min=Math.min(min,luma);
+            max=Math.max(max,luma);
+        }
+        assertTrue(max-min>12);
+        assertTrue(Color.red(gray.getPixel(0,0))<min);
+    }
+
+    @Test public void frameStaysUprightForExifRotationAndReflection() throws Exception {
+        File file = PhotoFiles.target(context,false);
+        Bitmap src = Bitmap.createBitmap(800,600,Bitmap.Config.ARGB_8888);
+        src.eraseColor(Color.WHITE);
+        try (FileOutputStream stream = new FileOutputStream(file)) {
+            assertTrue(src.compress(Bitmap.CompressFormat.JPEG,97,stream));
+        }
+        for (int orientation : new int[]{1,2,3,4,5,6,7,8}) {
+            ExifInterface exif = new ExifInterface(file);
+            exif.setAttribute(ExifInterface.TAG_ORIENTATION,String.valueOf(orientation));
+            exif.saveAttributes();
+            File output = PhotoFiles.render(file,new Recipe(Look.CLEAN,100,false,true,0,1));
+            Bitmap view = PhotoFiles.sample(output,1000);
+            assertNotNull(view);
+            int w=view.getWidth(),h=view.getHeight();
+            int orange=0;
+            for (int y=h-55;y<h;y++) for (int x=w-200;x<w;x++)
+                if (Color.blue(view.getPixel(x,y))<160) orange++;
+            assertTrue("EXIF "+orientation,orange>100);
+            assertEquals(Color.WHITE,view.getPixel(20,20));
+        }
+    }
+
+    @Test public void liveShaderAcceptsAllProfiles() {
+        LiveTone shader = new LiveTone();
+        for (Look style : Look.values()) if (style!=Look.CLEAN) {
+            RenderEffect transform = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(style.matrix(100)));
+            assertNotNull(shader.effect(new Recipe(style,100,style.film(),false,0,0),360,480,transform));
+        }
     }
 
     @Test public void corruptSourceIsNeverPublishedAsAnEdit() throws Exception {
         File input = PhotoFiles.target(context,false);
         Files.write(input.toPath(),new byte[]{3,1,4});
-        assertThrows(IOException.class,() -> PhotoFiles.render(input,Look.AMBER.matrix(80)));
+        assertThrows(IOException.class,() -> PhotoFiles.render(input,new Recipe(Look.AMBER,80,true,false,0,1)));
         assertEquals(3,input.length());
     }
 
@@ -125,6 +188,7 @@ public class AndroidPipelineTest {
             Finder ui = new Finder(context);
             ui.status.setVisibility(View.GONE);
             ui.samples(look -> {});
+            ui.filmMode = false;
             ui.setMode(false,false);
             ui.flash.setText("OFF");
             ui.icon(ui.flash,Finder.OFF,"플래시 OFF",Finder.WHITE);
@@ -132,7 +196,10 @@ public class AndroidPipelineTest {
                 ui.aspect(ratio);
                 for (boolean open : new boolean[]{false,true}) {
                     ui.tray.setVisibility(open ? View.VISIBLE : View.GONE);
-                    ui.showLook(open ? Look.BLUE : Look.CLEAN,80);
+                    ui.filmMode = open;
+                    ui.showLook(open ? Look.BLUE : Look.CRISP,80);
+                    assertEquals(open ? View.VISIBLE : View.GONE,ui.samples.findViewWithTag(Look.NOIR).getVisibility());
+                    assertEquals(open ? View.GONE : View.VISIBLE,ui.samples.findViewWithTag(Look.PORTRAIT).getVisibility());
                     int w = size[0],h = size[1];
                     ui.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),
                             View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));

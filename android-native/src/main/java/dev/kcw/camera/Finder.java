@@ -13,7 +13,7 @@ import static android.view.ViewGroup.LayoutParams.*;
 
 /** The preview bounds also define CameraX's ViewPort. Opening a panel never resizes it. */
 final class Finder extends FrameLayout {
-    static final int WHITE = 0xfff7f6f1, GOLD = 0xffffd388, MUTED = 0xffb7b8bb, GLASS = 0xb018191a;
+    static final int WHITE = 0xfff7f6f1, GOLD = 0xffffb552, MUTED = 0xffb7b8bb, GLASS = 0xb018191a;
     static final String FLIP = "M3 10a9 9 0 0 1 15.8 -4L21 9m0 -6v6h-6M21 14a9 9 0 0 1 -15.8 4L3 15m0 6v-6h6M15 12a3 3 0 1 1 -6 0a3 3 0 1 1 6 0";
     static final String FLASH = "M14.5 2L5 13h6l-1.5 9L19 10h-6z";
     static final String OFF = "M3 3l18 18M9 8l-4 5h6l-1.5 9 5.5-7M11 6l3.5-4-1.5 8h6l-2 2.5";
@@ -26,14 +26,20 @@ final class Finder extends FrameLayout {
     final LinearLayout top, bottom, modes, zoom, tray, samples, ev;
     final HorizontalScrollView zoomScroll, sampleScroll;
     final Overlay overlay;
+    final ZoomScale ruler;
     final Shutter shutter;
-    final IconButton flash, filter, more, flip;
+    final IconButton flash, more, flip;
+    final TextView digital, film, filter, frame;
+    boolean filmMode;
     final TextView ratio, photo, movie, amount, bias, status, counter;
     final SeekBar strength, exposure;
     final ImageView recent;
     final View blink;
     Runnable onGeometry;
     private boolean landscape;
+    private LiveTone tone;
+    private boolean useMatrixOnly;
+    private Look activeLook = Look.CLEAN;
     private float aspect = 4f / 3;
     private int lastWidth, lastHeight;
 
@@ -58,8 +64,12 @@ final class Finder extends FrameLayout {
         flash = new IconButton();
         icon(flash,OFF,"플래시 끔",WHITE);
         ratio = label("3:4",15);
-        filter = new IconButton();
-        icon(filter,FILTER,"필터",WHITE);
+        digital = label("DIGITAL",12);
+        film = label("FILM",12);
+        filter = label("",13);
+        filter.setTypeface(Typeface.create("monospace",Typeface.BOLD));
+        filter.setTextColor(GOLD);
+        filter.setBackground(round(0xff282621,7));
         more = new IconButton();
         icon(more,MORE,"촬영 설정",WHITE);
         bottom = row();
@@ -78,13 +88,19 @@ final class Finder extends FrameLayout {
         photo = label("사진",15);
         movie = label("동영상",15);
         modes = row();
-        modes.addView(photo,dp(80),dp(48));
-        modes.addView(movie,dp(80),dp(48));
+        modes.addView(filter,dp(154),dp(44));
+        modes.addView(photo,dp(64),dp(48));
+        modes.addView(movie,dp(64),dp(48));
         addView(modes);
         zoom = row();
         zoom.setBackground(round(GLASS,26));
         zoomScroll = scroll(zoom);
         stage.addView(zoomScroll);
+        ruler = new ZoomScale(context);
+        ruler.setBackground(round(0xd8161719,12));
+        LayoutParams scale = at(dp(288),dp(66),BOTTOM|CENTER_HORIZONTAL,0);
+        scale.bottomMargin = dp(66);
+        stage.addView(ruler,scale);
         ev = row();
         ev.setBackground(round(0xd8161719,24));
         bias = label("EV 0",13);
@@ -96,16 +112,19 @@ final class Finder extends FrameLayout {
         tray = row();
         tray.setOrientation(LinearLayout.VERTICAL);
         tray.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x30101010,0xee101112}));
+                new int[]{0xb3101010,0xff101112}));
         samples = row();
         sampleScroll = scroll(samples);
+        sampleScroll.setFillViewport(true);
         tray.addView(sampleScroll,MATCH_PARENT,dp(76));
         LinearLayout line = row();
         amount = label("",13);
         strength = new SeekBar(context);
-        line.addView(amount,dp(116),dp(48));
+        line.addView(amount,dp(62),dp(48));
         line.addView(strength,new LinearLayout.LayoutParams(0,dp(48),1));
         line.setPadding(dp(8),0,dp(12),0);
+        frame = label("",12);
+        line.addView(frame,dp(80),dp(48));
         tray.addView(line,MATCH_PARENT,dp(48));
         tray.setVisibility(GONE);
         stage.addView(tray,at(MATCH_PARENT,WRAP_CONTENT,BOTTOM,0));
@@ -160,6 +179,8 @@ final class Finder extends FrameLayout {
         return view;
     }
 
+    // CameraTheme uses platform widgets. This control draws the entire icon and text itself.
+    @android.annotation.SuppressLint("AppCompatCustomView")
     final class IconButton extends TextView {
         Symbol symbol;
         IconButton() {
@@ -196,9 +217,9 @@ final class Finder extends FrameLayout {
         top.setOrientation(orientation);
         bottom.setOrientation(orientation);
         modes.setOrientation(orientation);
-        for (View button : new View[]{flash,ratio,filter,more}) {
+        for (View button : new View[]{flash,ratio,digital,film,more}) {
             top.addView(button,horizontalScreen ? new LinearLayout.LayoutParams(MATCH_PARENT,0,1)
-                    : new LinearLayout.LayoutParams(0,MATCH_PARENT,1));
+                    : new LinearLayout.LayoutParams(0,dp(44),button==digital ? 1.4f : 1));
         }
         for (View view : new View[]{recent,shutter,flip}) {
             if (bottom.getChildCount() > 0) bottom.addView(new Space(getContext()),new LinearLayout.LayoutParams(0,0,1));
@@ -224,8 +245,9 @@ final class Finder extends FrameLayout {
             boolean side = w > h;
             if (landscape != side) arrangeBars(side);
             landscape = side;
+            styleTitle();
             int major = Math.max(w,h), minor = Math.min(w,h);
-            int header = dp(52), footer = dp(144);
+            int header = dp(side ? 62 : 52), footer = dp(side ? 160 : 144);
             // Leave the shutter outside the image. In wide mode float the top tools on the scene.
             boolean wide = !side && aspect > 1.6f;
             if (wide) header = 0;
@@ -239,19 +261,22 @@ final class Finder extends FrameLayout {
             if (side) box.setMarginStart(header + gap);
             else box.topMargin = header + gap;
             stage.setLayoutParams(box);
-            top.setLayoutParams(side ? at(dp(52),MATCH_PARENT,START,0) : at(MATCH_PARENT,dp(52),TOP,0));
+            top.setLayoutParams(side ? at(dp(62),MATCH_PARENT,START,0) : at(MATCH_PARENT,dp(52),TOP,0));
             ((LayoutParams)ev.getLayoutParams()).topMargin = dp(wide ? 58 : 12);
             ((LayoutParams)counter.getLayoutParams()).topMargin = dp(wide ? 58 : 10);
             bottom.setLayoutParams(side ? at(dp(96),Math.min(minor,dp(340)),END|CENTER_VERTICAL,0)
                     : at(Math.min(minor,dp(340)),dp(96),BOTTOM|CENTER_HORIZONTAL,0));
-            LayoutParams modeBox = side ? at(dp(48),WRAP_CONTENT,END|CENTER_VERTICAL,0)
+            LayoutParams modeBox = side ? at(dp(64),WRAP_CONTENT,END|CENTER_VERTICAL,0)
                     : at(WRAP_CONTENT,dp(48),BOTTOM|CENTER_HORIZONTAL,0);
             if (side) modeBox.setMarginEnd(dp(96));
             else modeBox.bottomMargin = dp(96);
             modes.setLayoutParams(modeBox);
+            filter.getLayoutParams().width = dp(side ? 62 : Math.min(157,Math.max(105,(int)(minor/getResources().getDisplayMetrics().density)-143)));
+            filter.getLayoutParams().height = dp(side ? 90 : 40);
+            filter.setTextSize(side ? 11 : 13);
             for (TextView button : new TextView[]{photo,movie}) {
                 button.setTextSize(side ? 13 : 15);
-                button.getLayoutParams().width = dp(side ? 48 : 80);
+                button.getLayoutParams().width = dp(64);
             }
             zoomScroll.setLayoutParams(at(WRAP_CONTENT,dp(48),BOTTOM|CENTER_HORIZONTAL,12));
             if (onGeometry != null) post(onGeometry);
@@ -274,7 +299,15 @@ final class Finder extends FrameLayout {
     void previewColor(float[] matrix) {
         ColorMatrixColorFilter color = matrix == null ? null : new ColorMatrixColorFilter(matrix);
         if (android.os.Build.VERSION.SDK_INT >= 31) {
-            preview.setRenderEffect(color == null ? null : RenderEffect.createColorFilterEffect(color));
+            RenderEffect effect = color == null ? null : RenderEffect.createColorFilterEffect(color);
+            if (effect!=null && android.os.Build.VERSION.SDK_INT>=33 && overlay.recipe!=null
+                    && preview.getWidth()>0 && preview.getHeight()>0 && !useMatrixOnly) {
+                try {
+                    if (tone==null) tone = new LiveTone();
+                    effect = tone.effect(overlay.recipe,preview.getWidth(),preview.getHeight(),effect);
+                } catch (RuntimeException incompatibleShader) { useMatrixOnly = true; }
+            }
+            preview.setRenderEffect(effect);
         } else if (color == null) {
             preview.setLayerType(LAYER_TYPE_NONE,null);
         } else {
@@ -287,17 +320,34 @@ final class Finder extends FrameLayout {
 
     void showLook(Look look, int value) {
         boolean raw = look == Look.CLEAN;
-        filter.setText(raw ? "" : look.label);
-        icon(filter,FILTER,"필터 " + look.label,raw ? WHITE : GOLD);
+        if (!raw) filmMode = look.film();
+        digital.setSelected(!filmMode);
+        film.setSelected(filmMode);
+        for (TextView mode : new TextView[]{digital,film}) {
+            mode.setBackground(mode.isSelected() ? round(0xff352b20,8) : null);
+            mode.setTextColor(mode.isSelected() ? GOLD : MUTED);
+        }
+        activeLook = look;
+        styleTitle();
+        filter.setContentDescription("스타일 " + look.label);
+        frame.setText(filmMode ? "필름 테두리" : "날짜 각인");
         strength.setEnabled(!raw);
         strength.setProgress(raw ? 0 : value);
-        amount.setText(raw ? "원본" : look.label + "  " + value + "%");
+        amount.setText(raw ? "원본" : value + "%");
         for (int i = 0; i < samples.getChildCount(); i++) {
             TextView item = (TextView) samples.getChildAt(i);
-            item.setSelected(i == look.ordinal());
+            Look sample = (Look)item.getTag();
+            item.setVisibility(sample==Look.CLEAN || sample.film()==filmMode ? VISIBLE : GONE);
+            item.setSelected(look == sample);
             item.setTextColor(item.isSelected() ? GOLD : WHITE);
             item.setBackground(item.isSelected() ? round(0x3affd388,12) : null);
         }
+    }
+
+    private void styleTitle() {
+        String text = activeLook.shortName;
+        if (landscape) text = text.replace("  ","\n").replace("Lightroom","LR 01");
+        filter.setText(text + (landscape ? "\n" : "  ")+(tray.getVisibility()==VISIBLE ? "▾" : "▴"));
     }
 
     void samples(java.util.function.Consumer<Look> choose) {
@@ -316,15 +366,17 @@ final class Finder extends FrameLayout {
         p.setColor(0xff38484c);
         c.drawOval(w*.2f,h*.64f,w*1.5f,h*1.5f,p);
         for (Look look : Look.values()) {
-            TextView item = label(look.label,12);
+            TextView item = label(look==Look.LIGHTROOM ? "Lightroom" : look.label,12);
+            item.setTag(look);
+            item.setContentDescription(look.label);
             item.setPadding(0,dp(6),0,dp(4));
             BitmapDrawable swatch = new BitmapDrawable(getResources(),scene);
             float[] matrix = look.matrix(100);
-            if (matrix != null) swatch.setColorFilter(new ColorMatrixColorFilter(matrix));
+            if (matrix!=null) swatch.setColorFilter(new ColorMatrixColorFilter(matrix));
             item.setCompoundDrawablesWithIntrinsicBounds(null,swatch,null,null);
             item.setCompoundDrawablePadding(dp(4));
             item.setOnClickListener(v -> choose.accept(look));
-            samples.addView(item,dp(72),dp(72));
+            samples.addView(item,dp(80),dp(72));
         }
     }
 
@@ -361,7 +413,7 @@ final class Finder extends FrameLayout {
             float x = getWidth()/2f, y = getHeight()/2f;
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(dp(3));
-            paint.setColor(WHITE);
+            paint.setColor(filmMode ? GOLD : WHITE);
             c.drawCircle(x,y,dp(37),paint);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(video ? 0xffff584e : WHITE);
@@ -374,10 +426,13 @@ final class Finder extends FrameLayout {
     final class Overlay extends View {
         final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
         boolean grid;
+        Recipe recipe;
         float x = -1,y;
         int focusColor;
         Overlay(Context c) { super(c); }
         @Override protected void onDraw(Canvas c) {
+            if (recipe != null) recipe.drawFrame(c,getWidth(),getHeight());
+            pen.setStyle(Paint.Style.FILL);
             if (grid) {
                 pen.setColor(0x70ffffff);
                 pen.setStrokeWidth(1);

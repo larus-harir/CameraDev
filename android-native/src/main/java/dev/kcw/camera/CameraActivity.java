@@ -43,6 +43,9 @@ public final class CameraActivity extends ComponentActivity {
     private boolean resumed, opening, ready, taking, movie, high, audio, original, noEffect;
     private boolean requested, countdown, stopping, rebind;
     private int facing = LENS_FACING_BACK, lensIndex, ratio, timer, strength, pending, generation;
+    private boolean film, frame, reviewing, torch, processingVideo, opened;
+    private static boolean checkedStaging;
+    private int videoRatio = 1, frameNumber;
     private Look look;
     private Uri last;
     private final Runnable bindTask = this::bind;
@@ -56,12 +59,23 @@ public final class CameraActivity extends ComponentActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
         main = ContextCompat.getMainExecutor(this);
+        // A process can be killed between JPEG creation and publication. Never
+        // auto-publish an orphan, especially when the user requires confirmation.
+        if (!checkedStaging) {
+            checkedStaging = true;
+            File[] interrupted = getFilesDir().listFiles((dir,name) ->
+                    (name.startsWith("IMG_") && name.endsWith(".jpg")) ||
+                    (name.startsWith("VID_") && name.endsWith(".mp4")));
+            if (interrupted!=null) for (File file : interrupted)
+                if (file.length()>0) retain(file);
+        }
         prefs = getSharedPreferences("camera",MODE_PRIVATE);
         SharedPreferences old = getSharedPreferences("FlutterSharedPreferences",MODE_PRIVATE);
         high = prefs.getBoolean("high",false);
         original = prefs.getBoolean("original",old.getBoolean("flutter.saveOriginalAlongsideFilter",false));
-        strength = prefs.getInt("strength",80);
-        look = Look.valueOf(prefs.getString("look","CLEAN"));
+        frameNumber = prefs.getInt("number",1);
+        film = prefs.getBoolean("film",false);
+        readStyle();
         ratio = prefs.getInt("ratio",0);
         audio = granted(RECORD_AUDIO) && prefs.getBoolean("audio",false);
         orientation = new OrientationEventListener(this) {
@@ -80,6 +94,9 @@ public final class CameraActivity extends ComponentActivity {
         });
         setContentView(ui);
         controls = new CameraControls(ui);
+        ui.preview.getPreviewStreamState().observe(this,stream -> {
+            if (opened && stream==PreviewView.StreamState.STREAMING) activate();
+        });
         ui.shutter.setOnClickListener(v -> shutter());
         ui.flash.setOnClickListener(v -> flash());
         ui.flip.setOnClickListener(v -> {
@@ -89,10 +106,18 @@ public final class CameraActivity extends ComponentActivity {
             schedule();
         });
         ui.ratio.setOnClickListener(v -> {
-            if (!free() || movie) return;
-            ratio = (ratio+1)%RATIOS.length;
+            if (!free()) return;
+            if (movie) videoRatio = (videoRatio+1)%RATIOS.length;
+            else ratio = (ratio+1)%RATIOS.length;
             prefs.edit().putInt("ratio",ratio).apply();
             layoutMode();
+        });
+        ui.digital.setOnClickListener(v -> switchStyle(false));
+        ui.film.setOnClickListener(v -> switchStyle(true));
+        ui.frame.setOnClickListener(v -> {
+            if (!free()) return;
+            frame = !frame;
+            applyColor();
         });
         ui.photo.setOnClickListener(v -> mode(false));
         ui.movie.setOnClickListener(v -> mode(true));
@@ -101,7 +126,12 @@ public final class CameraActivity extends ComponentActivity {
         ui.filter.setOnClickListener(v -> {
             if (free()) panel(ui.tray.getVisibility() != VISIBLE);
         });
-        ui.samples(chosen -> { if (free()) { look = chosen; applyColor(); } });
+        ui.samples(chosen -> {
+            if (!free()) return;
+            look = chosen;
+            if (chosen==Look.CLEAN && !movie) frame = false;
+            applyColor();
+        });
         ui.strength.setContentDescription("필터 강도");
         ui.strength.setOnSeekBarChangeListener(new CameraControls.Slider() {
             @Override void changed(int value) { strength = value; applyColor(); }
@@ -163,6 +193,8 @@ public final class CameraActivity extends ComponentActivity {
         orientation.disable();
         cancelTimer();
         stopVideo();
+        if (torch && session != null) session.camera.getCameraControl().enableTorch(false);
+        torch = false;
         super.onPause();
     }
 
@@ -173,6 +205,8 @@ public final class CameraActivity extends ComponentActivity {
 
     private void disconnect() {
         generation++;
+        opened = false;
+        torch = false;
         ready = false;
         controls.bind(null);
         if (session != null) {
@@ -224,36 +258,44 @@ public final class CameraActivity extends ComponentActivity {
         status("카메라 준비 중",null);
         int token = generation;
         try {
-            List<CameraSession.Lens> list = CameraSession.cameras(provider,facing);
+            List<CameraSession.Lens> list = lenses();
             if (list.isEmpty()) {
                 facing = opposite();
-                list = CameraSession.cameras(provider,facing);
+                list = lenses();
             }
             if (list.isEmpty()) { problem(); return; }
-            if (lensIndex >= list.size() || movie) lensIndex = 0;
+            if (lensIndex >= list.size()) lensIndex = 0;
             CameraSession.Lens lens = list.get(lensIndex);
             // Still preview goes straight to the TextureView. Video needs a shared
             // processor because the encoder cannot see the display's layer paint.
-            if (movie && !noEffect) {
+            if (movie && !original && !noEffect) {
                 effect = new FrameEffect(() -> main.execute(() -> {
                     if (token == generation) fallback(true);
                 }));
                 effect.setColor(look.matrix(strength));
             }
-            ui.previewColor(movie || noEffect ? null : look.matrix(strength));
-            session = new CameraSession(this,provider,ui.preview,lens,movie,ratio==1,high,effect,
-                    prefs.getInt("flash."+lens.id(),FLASH_MODE_OFF));
+            applyColor();
+            session = new CameraSession(this,provider,ui.preview,lens,movie,(movie ? videoRatio : ratio)==1,high,effect,
+                    prefs.getInt("flash",prefs.getInt("flash."+lens.id(),FLASH_MODE_OFF)));
             applyRotation();
             showFlash();
             ui.flip.setVisibility(CameraSession.cameras(provider,opposite()).isEmpty() ? INVISIBLE : VISIBLE);
             ui.filter.setVisibility(noEffect ? INVISIBLE : VISIBLE);
+            List<CameraSession.Lens> choices = list;
+            controls.lensChooser = choices.size()>1 ? () -> chooseLens(choices) : null;
             controls.bind(session);
             CameraInfo info = session.camera.getCameraInfo();
             info.getZoomState().observe(this,controls::showZoom);
             info.getCameraState().observe(this,state -> {
                 if (generation != token) return;
+                if (state.getType()!=CameraState.Type.OPEN || state.getError()!=null) opened=false;
                 if (state.getError() != null) {
-                    ui.post(() -> { if (generation == token) fallback(false); });
+                    ready = false;
+                    update();
+                    ui.postDelayed(() -> {
+                        CameraState current = info.getCameraState().getValue();
+                        if (generation == token && current != null && current.getError() != null) fallback(false);
+                    },1000);
                 } else if (state.getType() == CameraState.Type.OPEN) {
                     if (info.hasFlashUnit()) {
                         ListenableFuture<Void> off = session.camera.getCameraControl().enableTorch(false);
@@ -278,6 +320,8 @@ public final class CameraActivity extends ComponentActivity {
     }
 
     private void activate() {
+        opened = true;
+        if (ui.preview.getPreviewStreamState().getValue()!=PreviewView.StreamState.STREAMING) return;
         ready = true;
         status(null,null);
     }
@@ -296,13 +340,14 @@ public final class CameraActivity extends ComponentActivity {
         } else if (high && !movie && !rendering) {
             high = false;
             message("고해상도 연결 실패 · 이번 세션은 일반 촬영으로 전환합니다");
-        } else if (!noEffect) {
+        } else if (movie && effect != null && !noEffect) {
             noEffect = true;
             panel(false);
             ui.showLook(Look.CLEAN,0);
             message("필터 연결 실패 · 이번 세션은 원본으로 촬영합니다");
         } else if (movie) {
             movie = false;
+            noEffect = false;
             layoutMode();
             message("동영상을 사용할 수 없어 사진으로 돌아갑니다");
         } else { problem(); return; }
@@ -310,7 +355,7 @@ public final class CameraActivity extends ComponentActivity {
     }
 
     private int opposite() { return facing == LENS_FACING_BACK ? LENS_FACING_FRONT : LENS_FACING_BACK; }
-    private boolean free() { return ready && resumed && !taking && !countdown && recording == null; }
+    private boolean free() { return !reviewing && ready && resumed && !taking && !countdown && recording == null; }
 
     private void status(String text, OnClickListener action) {
         ui.status.setText(text);
@@ -321,11 +366,15 @@ public final class CameraActivity extends ComponentActivity {
 
     private void update() {
         boolean active = free();
-        for (View v : new View[]{ui.ratio,ui.more,ui.flip,ui.flash,ui.filter,ui.photo,ui.movie,ui.recent}) {
+        for (View v : new View[]{ui.ratio,ui.more,ui.flip,ui.flash,ui.filter,ui.photo,ui.movie,ui.recent,ui.digital,ui.film,ui.frame,ui.strength}) {
             v.setEnabled(active);
             v.setAlpha(active ? 1f : .38f);
         }
-        boolean canShoot = (active && pending < 3) || countdown || (recording != null && !stopping);
+        ui.strength.setEnabled(active && look!=Look.CLEAN);
+        ui.digital.setEnabled(active && !noEffect);
+        ui.film.setEnabled(active && !noEffect);
+        ui.recent.setEnabled(!taking && !reviewing && !countdown && recording==null);
+        boolean canShoot = (active && pending < 3 && !(movie && processingVideo)) || countdown || (recording != null && !stopping);
         ui.shutter.setEnabled(canShoot);
         ui.shutter.setAlpha(canShoot ? 1f : .45f);
         ui.setMode(movie,recording != null);
@@ -336,16 +385,16 @@ public final class CameraActivity extends ComponentActivity {
     private void mode(boolean video) {
         if (!free() || movie == video) return;
         movie = video;
+        noEffect = false;
         lensIndex = 0;
         layoutMode();
     }
 
     private void layoutMode() {
         panel(false);
-        ui.ratio.setText(movie ? "9:16" : RATIOS[ratio]);
-        ui.ratio.setClickable(!movie);
+        ui.ratio.setText(RATIOS[movie ? videoRatio : ratio]);
         ui.ratio.setContentDescription("화면 비율 " + ui.ratio.getText());
-        ui.aspect(movie ? ASPECTS[1] : ASPECTS[ratio]);
+        ui.aspect(ASPECTS[movie ? videoRatio : ratio]);
         ui.setMode(movie,false);
         schedule();
     }
@@ -353,16 +402,76 @@ public final class CameraActivity extends ComponentActivity {
     private void panel(boolean open) {
         ui.tray.setVisibility(open ? VISIBLE : GONE);
         ui.zoomScroll.setVisibility(open || ui.zoom.getChildCount()==0 ? GONE : VISIBLE);
-        if (open) ui.sampleScroll.post(() -> ui.sampleScroll.smoothScrollTo(
-                ui.dp(72)*look.ordinal() - ui.sampleScroll.getWidth()/2 + ui.dp(36),0));
+        ui.showLook(look,strength);
+        ui.ruler.setVisibility(GONE);
+        if (open) ui.sampleScroll.post(() -> {
+            View selected = ui.samples.findViewWithTag(look);
+            if (selected != null) ui.sampleScroll.smoothScrollTo(
+                    selected.getLeft() + (selected.getWidth()-ui.sampleScroll.getWidth())/2,0);
+        });
+    }
+
+    private List<CameraSession.Lens> lenses() {
+        List<CameraSession.Lens> list = CameraSession.cameras(provider,facing);
+        if (movie) list.removeIf(l -> l.physical()!=null);
+        return list;
+    }
+
+    private void chooseLens(List<CameraSession.Lens> list) {
+        if (!free()) return;
+        String[] names = new String[list.size()];
+        for (int i=0; i<names.length; i++) names[i] = i==0 ? "기본 카메라" : list.get(i).title();
+        new AlertDialog.Builder(this).setTitle("렌즈").setSingleChoiceItems(names,lensIndex,(d,i) -> {
+            d.dismiss();
+            if (i==lensIndex || !free()) return;
+            lensIndex = i;
+            schedule();
+        }).show();
+    }
+
+    private void readStyle() {
+        Look fallback = film ? Look.LIGHTROOM : Look.CRISP;
+        try { look = Look.valueOf(prefs.getString("look."+film,fallback.name())); }
+        catch (IllegalArgumentException invalid) { look = fallback; }
+        strength = prefs.getInt("strength."+film,100);
+        frame = prefs.getBoolean("frame."+film,false);
+    }
+
+    private void switchStyle(boolean next) {
+        if (!free() || noEffect) return;
+        if (film==next) { panel(ui.tray.getVisibility()!=VISIBLE); return; }
+        film = next;
+        readStyle();
+        applyColor();
+        panel(true);
+    }
+
+    private Recipe snapshot() {
+        return new Recipe(look,strength,film,frame && !movie,System.currentTimeMillis(),frameNumber);
     }
 
     private void applyColor() {
+        ui.filmMode = film;
         ui.showLook(look,strength);
-        prefs.edit().putString("look",look.name()).putInt("strength",strength).apply();
-        float[] matrix = look.matrix(strength);
+        ui.frame.setVisibility(movie ? GONE : VISIBLE);
+        ui.frame.setSelected(frame);
+        ui.frame.setTextColor(frame ? GOLD : WHITE);
+        ui.frame.setBackground(frame ? ui.round(0x4affb552,7) : null);
+        ui.overlay.recipe = movie ? null : snapshot();
+        FrameLayout.LayoutParams zoomBox = (FrameLayout.LayoutParams)ui.zoomScroll.getLayoutParams();
+        int bottom = ui.dp(!movie && frame ? (film ? 24 : 40) : 12);
+        if (zoomBox.bottomMargin!=bottom) {
+            zoomBox.bottomMargin = bottom;
+            ui.zoomScroll.requestLayout();
+            ((FrameLayout.LayoutParams)ui.ruler.getLayoutParams()).bottomMargin = bottom+ui.dp(54);
+        }
+        ui.overlay.invalidate();
+        ui.shutter.invalidate();
+        prefs.edit().putBoolean("film",film).putString("look."+film,look.name())
+                .putInt("strength."+film,strength).putBoolean("frame."+film,frame).apply();
+        float[] matrix = noEffect ? null : look.matrix(strength);
         if (effect != null) effect.setColor(matrix);
-        if (!movie && !noEffect) ui.previewColor(matrix);
+        ui.previewColor(effect == null ? matrix : null);
     }
 
     private void flash() {
@@ -382,7 +491,7 @@ public final class CameraActivity extends ComponentActivity {
         int index = modes.indexOf(session.photo.getFlashMode());
         int next = modes.get((index+1)%modes.size());
         session.photo.setFlashMode(next);
-        prefs.edit().putInt("flash."+session.lens.id(),next).apply();
+        prefs.edit().putInt("flash",next).putInt("flash."+session.lens.id(),next).apply();
         showFlash();
     }
 
@@ -401,14 +510,16 @@ public final class CameraActivity extends ComponentActivity {
     }
 
     private void settings() {
-        List<CameraSession.Lens> lenses = CameraSession.cameras(provider,facing);
         List<String> items = new ArrayList<>();
         items.add("격자선    " + (ui.overlay.grid ? "켬" : "끔"));
         items.add("타이머    " + (timer==0 ? "끔" : timer+"초"));
+        items.add("필터 사용 시 원본도 저장    " + (original ? "켬" : "끔"));
         if (!movie) {
             items.add("해상도 우선    " + (high ? "켬" : "끔"));
-            items.add("필터 사용 시 원본도 저장    " + (original ? "켬" : "끔"));
-            if (lenses.size()>1) items.add("렌즈 선택    " + session.lens.description());
+            items.add("촬영 후 미리보기    " + (prefs.getBoolean("review",false) ? "켬" : "끔"));
+            items.add("저장 전 확인    " + (prefs.getBoolean("ask",false) ? "켬" : "끔"));
+        } else if (session.camera.getCameraInfo().hasFlashUnit()) {
+            items.add("동영상 조명    " + (torch ? "켬" : "끔"));
         }
         File[] retry = getFilesDir().listFiles((dir,name) -> name.startsWith("retry_"));
         int retryIndex = items.size();
@@ -428,27 +539,48 @@ public final class CameraActivity extends ComponentActivity {
                 case 1 -> new AlertDialog.Builder(this).setTitle("타이머").setItems(
                         new String[]{"끔","3초","5초","10초"},(d,i) -> timer = new int[]{0,3,5,10}[i]).show();
                 case 2 -> {
-                    high = !high;
-                    prefs.edit().putBoolean("high",high).apply();
-                    schedule();
-                }
-                case 3 -> {
                     original = !original;
                     prefs.edit().putBoolean("original",original).apply();
+                    if (movie) schedule();
                 }
-                case 4 -> new AlertDialog.Builder(this).setTitle("카메라와 물리 센서").setSingleChoiceItems(
-                        lenses.stream().map(CameraSession.Lens::description).toArray(String[]::new),lensIndex,(d,i) -> {
-                            d.dismiss();
-                            lensIndex = i;
-                            schedule();
-                        }).setNegativeButton("취소",null).show();
+                case 3 -> {
+                    if (movie) {
+                        boolean desired = !torch;
+                        int id = generation;
+                        ListenableFuture<Void> change = session.camera.getCameraControl().enableTorch(desired);
+                        change.addListener(() -> {
+                            if (generation != id) return;
+                            try { change.get(); torch = desired; }
+                            catch (Exception e) { message("조명을 조절할 수 없습니다"); }
+                        },main);
+                    } else {
+                        high = !high;
+                        prefs.edit().putBoolean("high",high).apply();
+                        schedule();
+                    }
+                }
+                case 4,5 -> {
+                    String key = index == 4 ? "review" : "ask";
+                    prefs.edit().putBoolean(key,!prefs.getBoolean(key,false)).apply();
+                }
             }
         }).setNeutralButton("촬영 정보",(d,i) -> {
             if (session == null) return;
-            new AlertDialog.Builder(this).setTitle("카메라 연결 정보")
-                    .setMessage(session.lens.description()+"\n\n입력 → 저장 영역 (px)\n"+session.resolution()
-                            +"\n\n기기 보고값\n"+session.facts.describe()
-                            +"\n\n배율은 현재 카메라의 줌 값입니다. 센서 전환은 기기가 결정할 수 있습니다.")
+            StringBuilder report = new StringBuilder(Build.MANUFACTURER+" "+Build.MODEL+" · Android "+Build.VERSION.RELEASE);
+            report.append("\n").append(session.lens.description()).append("\n입력 → 저장 영역 (px)\n")
+                    .append(session.resolution()).append("\n\n기기 보고값\n").append(session.facts.describe())
+                    .append("\n\n현재 방향의 카메라와 센서");
+            for (CameraSession.Lens lens : lenses()) {
+                report.append("\n").append(lens.description());
+                ZoomState zoom = lens.info().getZoomState().getValue();
+                if (zoom!=null && lens.physical()==null)
+                    report.append("  ").append(CameraControls.format(zoom.getMinZoomRatio())).append("–")
+                            .append(CameraControls.format(zoom.getMaxZoomRatio())).append("×");
+            }
+            report.append("\n\n센서 목록은 기기 공개값이며 실제 연결은 촬영 조합에 따라 달라집니다. 배율만으로 광학 전환을 판단할 수 없습니다.");
+            new AlertDialog.Builder(this).setTitle("카메라 연결 정보").setMessage(report)
+                    .setNeutralButton("정보 복사",(dialog,index) -> getSystemService(ClipboardManager.class)
+                            .setPrimaryClip(ClipData.newPlainText("무제",report.toString())))
                     .setPositiveButton("닫기",null).show();
         }).show();
     }
@@ -463,13 +595,18 @@ public final class CameraActivity extends ComponentActivity {
         if (recording != null) { stopVideo(); return; }
         if (countdown) { cancelTimer(); return; }
         if (!free() || pending >= 3 || !allowed()) return;
+        if (movie && processingVideo) return;
         if (timer > 0) {
             countdown = true;
             seconds = timer;
             panel(false);
             update();
             timerTick();
-        } else shoot();
+        } else {
+            int token = generation;
+            boolean video = movie;
+            controls.afterZoom(() -> { if (generation==token && video==movie) shoot(); });
+        }
     }
 
     private void timerTick() {
@@ -493,11 +630,12 @@ public final class CameraActivity extends ComponentActivity {
     }
 
     private void shoot() {
+        if (!free() || pending>=3 || !allowed()) return;
         applyRotation();
         File file = PhotoFiles.target(this,movie);
         if (movie) { startVideo(file); return; }
-        float[] color = noEffect ? null : look.matrix(strength);
-        boolean pair = original && color != null;
+        Recipe color = snapshot();
+        boolean pair = original && !color.clean();
         ImageCapture.Metadata metadata = new ImageCapture.Metadata();
         metadata.setReversedHorizontal(facing == LENS_FACING_FRONT);
         OutputFileOptions target = new OutputFileOptions.Builder(file).setMetadata(metadata).build();
@@ -511,6 +649,12 @@ public final class CameraActivity extends ComponentActivity {
                     ui.shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 }
                 @Override public void onImageSaved(OutputFileResults result) {
+                    if (color.film()) {
+                        frameNumber = frameNumber>=9999 ? 1 : frameNumber+1;
+                        prefs.edit().putInt("number",frameNumber).apply();
+                        ui.overlay.recipe = movie ? null : snapshot();
+                        ui.overlay.invalidate();
+                    }
                     save(file,color,pair);
                     endCapture();
                 }
@@ -530,6 +674,7 @@ public final class CameraActivity extends ComponentActivity {
     private void startVideo(File file) {
         panel(false);
         try {
+            float[] dual = original && !noEffect ? look.matrix(strength) : null;
             PendingRecording start = session.video.getOutput().prepareRecording(this,
                     new FileOutputOptions.Builder(file).build());
             if (audio && granted(RECORD_AUDIO)) start = start.withAudioEnabled();
@@ -541,7 +686,17 @@ public final class CameraActivity extends ComponentActivity {
                     if (!done.hasError() || (file.length()>0 &&
                             (done.getError()==VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE ||
                              done.getError()==VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE))) {
-                        save(file,null,false);
+                        if (dual == null) save(file,null,false);
+                        else {
+                            processingVideo = true;
+                            message("동영상 사본을 현상합니다");
+                            VideoCopy.develop(this,file,dual,copy -> {
+                                processingVideo = false;
+                                if (copy == null) message("영상 필터 처리 실패 · 원본을 저장합니다");
+                                save(file,null,false);
+                                if (copy != null) save(copy,null,false);
+                            });
+                        }
                         if (done.hasError()) message("녹화가 중단되어 촬영한 부분까지 저장합니다");
                     } else {
                         if (file.length()>0) retain(file);
@@ -577,40 +732,79 @@ public final class CameraActivity extends ComponentActivity {
         if (!file.getName().startsWith("retry_")) file.renameTo(new File(getFilesDir(),"retry_"+file.getName()));
     }
 
-    private void save(File file, float[] color, boolean pair) {
+    private void save(File file, Recipe recipe, boolean pair) {
+        boolean preview = recipe != null && prefs.getBoolean("review",false);
+        boolean confirm = preview || (recipe != null && prefs.getBoolean("ask",false));
+        if (confirm) reviewing = true;
         pending++;
         update();
         IO.execute(() -> {
-            File edited = null;
-            Uri uri = null;
-            String warning = null;
-            try {
-                try {
-                    edited = PhotoFiles.render(file,color);
-                } catch (IOException | RuntimeException | OutOfMemoryError error) {
-                    warning = "필터 처리 실패 · 원본으로 저장했습니다";
-                    edited = file;
-                }
-                uri = PhotoFiles.publish(getContentResolver(),edited);
-                if (edited != file && pair) PhotoFiles.publish(getContentResolver(),file);
-                file.delete();
-            } catch (IOException | RuntimeException error) {
-                retain(file);
-                warning = uri == null ? "저장 실패 · 촬영 설정에서 원본 저장을 다시 시도하세요"
-                        : "필터 사진 저장 완료 · 원본은 촬영 설정에서 다시 저장하세요";
-            } finally {
-                if (edited != null && edited != file) edited.delete();
+            File edited;
+            try { edited = PhotoFiles.render(file,recipe); }
+            catch (IOException | RuntimeException | OutOfMemoryError error) {
+                main.execute(() -> message("현상 실패 · 원본만 사용할 수 있습니다"));
+                edited = file;
             }
-            Uri result = uri;
-            String notice = warning;
-            if (result != null) prefs.edit().putString("recent",result.toString()).apply();
-            main.execute(() -> {
-                pending--;
-                if (isDestroyed()) return;
-                if (notice != null) message(notice);
-                if (result != null) thumbnail(result);
-                update();
-            });
+            File output = edited;
+            if (confirm) {
+                Bitmap image = preview ? PhotoFiles.sample(output,1280) : null;
+                main.execute(() -> review(file,output,pair,image));
+            } else publish(file,output,pair);
+        });
+    }
+
+    private void review(File file,File edited,boolean pair,Bitmap image) {
+        if (isFinishing() || isDestroyed()) {
+            retain(file);
+            if (edited != file) retain(edited);
+            return;
+        }
+        AlertDialog.Builder prompt = new AlertDialog.Builder(this).setTitle("사진을 저장할까요?")
+                .setCancelable(false)
+                .setPositiveButton("저장",(d,i) -> {
+                    reviewing = false;
+                    update();
+                    IO.execute(() -> publish(file,edited,pair));
+                }).setNegativeButton("다시 촬영",(d,i) -> {
+                    file.delete();
+                    if (edited!=file) edited.delete();
+                    reviewing = false;
+                    pending--;
+                    update();
+                });
+        if (image!=null) {
+            ImageView photo = new ImageView(this);
+            photo.setAdjustViewBounds(true);
+            photo.setImageBitmap(image);
+            prompt.setView(photo);
+        }
+        prompt.show();
+    }
+
+    private void publish(File file,File edited,boolean pair) {
+        Uri uri = null;
+        String warning = null;
+        try {
+            uri = PhotoFiles.publish(getContentResolver(),edited);
+            if (edited != file && pair) PhotoFiles.publish(getContentResolver(),file);
+            file.delete();
+        } catch (IOException | RuntimeException error) {
+            retain(file);
+            if (uri == null && edited != file) retain(edited);
+            warning = uri == null ? "저장 실패 · 촬영 설정에서 저장을 다시 시도하세요"
+                    : "필터 사진 저장 완료 · 원본은 촬영 설정에서 다시 저장하세요";
+        } finally {
+            if (edited != file) edited.delete();
+        }
+        Uri result = uri;
+        String notice = warning;
+        if (result != null) prefs.edit().putString("recent",result.toString()).apply();
+        main.execute(() -> {
+            pending--;
+            if (isDestroyed()) return;
+            if (notice != null) message(notice);
+            if (result != null) thumbnail(result);
+            update();
         });
     }
 
@@ -637,12 +831,7 @@ public final class CameraActivity extends ComponentActivity {
     }
 
     private void openRecent() {
-        try {
-            if (last == null) startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY));
-            else startActivity(new Intent(Intent.ACTION_VIEW,last).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        } catch (ActivityNotFoundException | SecurityException error) {
-            message(last == null ? "최근 촬영한 사진이 없습니다" : "갤러리 앱에서 파일을 열 수 없습니다");
-        }
+        startActivity(new Intent(this,GalleryActivity.class));
     }
 
     private void message(String text) {
