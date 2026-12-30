@@ -95,6 +95,10 @@ final class CameraSession {
         for (float x : new float[]{1,2,3,5}) if (x >= min && x <= max) stops.add(x);
         if (!stops.contains(min)) stops.add(0,min);
         if (stops.size() < 2 && !stops.contains(max)) stops.add(max);
+        // If a real endpoint such as 0.99 rounds to 1, keep the exact 1x button.
+        Set<String> labels = new HashSet<>();
+        for (int i=stops.size()-1;i>=0;i--)
+            if (!labels.add(CameraControls.format(stops.get(i)))) stops.remove(i);
         return stops;
     }
 

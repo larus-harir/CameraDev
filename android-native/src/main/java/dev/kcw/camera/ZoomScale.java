@@ -3,7 +3,7 @@ package dev.kcw.camera;
 import android.content.Context;
 import android.graphics.*;
 import android.view.View;
-import java.util.Locale;
+
 
 /** A logarithmic ruler is visible only during a zoom gesture. */
 final class ZoomScale extends View {
@@ -24,6 +24,11 @@ final class ZoomScale extends View {
         ratio = value;
         setVisibility(VISIBLE);
         invalidate();
+        release();
+    }
+
+    void hold() { removeCallbacks(hide); }
+    void release() {
         removeCallbacks(hide);
         postDelayed(hide,850);
     }
@@ -33,7 +38,7 @@ final class ZoomScale extends View {
         float middle = getWidth()/2f;
         pen.setTextSize(16*d);
         pen.setColor(Finder.GOLD);
-        canvas.drawText(String.format(Locale.US,"%.2f×",ratio),middle,21*d,pen);
+        canvas.drawText(CameraControls.format(ratio)+"×",middle,21*d,pen);
         pen.setTextSize(10*d);
         pen.setStrokeWidth(d);
         for (int i=0;i<=40;i++) {

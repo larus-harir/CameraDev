@@ -94,6 +94,7 @@ public final class CameraActivity extends ComponentActivity {
         });
         setContentView(ui);
         controls = new CameraControls(ui);
+        controls.defaultLens = () -> { if (free()) { lensIndex=0; schedule(); } };
         ui.preview.getPreviewStreamState().observe(this,stream -> {
             if (opened && stream==PreviewView.StreamState.STREAMING) activate();
         });
@@ -115,8 +116,8 @@ public final class CameraActivity extends ComponentActivity {
         ui.digital.setOnClickListener(v -> switchStyle(false));
         ui.film.setOnClickListener(v -> switchStyle(true));
         ui.frame.setOnClickListener(v -> {
-            if (!free()) return;
-            frame = !frame;
+            if (!free()) { ui.frame.setChecked(frame); return; }
+            frame = ui.frame.isChecked();
             applyColor();
         });
         ui.photo.setOnClickListener(v -> mode(false));
@@ -128,6 +129,7 @@ public final class CameraActivity extends ComponentActivity {
         });
         ui.samples(chosen -> {
             if (!free()) return;
+            ui.filter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             look = chosen;
             if (chosen==Look.CLEAN && !movie) frame = false;
             applyColor();
@@ -400,11 +402,20 @@ public final class CameraActivity extends ComponentActivity {
     }
 
     private void panel(boolean open) {
+        if (open && ui.tray.getVisibility()!=VISIBLE) {
+            ui.tray.setAlpha(0);
+            ui.tray.setTranslationY(ui.dp(10));
+            ui.tray.animate().translationY(0).alpha(1).setDuration(140).start();
+        }
         ui.tray.setVisibility(open ? VISIBLE : GONE);
-        ui.zoomScroll.setVisibility(open || ui.zoom.getChildCount()==0 ? GONE : VISIBLE);
+        ui.positionZoom();
+        ui.zoomScroll.setVisibility(ui.zoom.getChildCount()==0 ? GONE : VISIBLE);
         ui.showLook(look,strength);
         ui.ruler.setVisibility(GONE);
         if (open) ui.sampleScroll.post(() -> {
+            if (ui.tray.getVisibility()!=VISIBLE) return;
+            try { ui.swatches(effect==null ? ui.preview.getBitmap() : null); }
+            catch (RuntimeException | OutOfMemoryError ignored) { ui.swatches(null); }
             View selected = ui.samples.findViewWithTag(look);
             if (selected != null) ui.sampleScroll.smoothScrollTo(
                     selected.getLeft() + (selected.getWidth()-ui.sampleScroll.getWidth())/2,0);
@@ -440,10 +451,11 @@ public final class CameraActivity extends ComponentActivity {
     private void switchStyle(boolean next) {
         if (!free() || noEffect) return;
         if (film==next) { panel(ui.tray.getVisibility()!=VISIBLE); return; }
+        ui.stocks.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         film = next;
         readStyle();
         applyColor();
-        panel(true);
+        panel(ui.tray.getVisibility()==VISIBLE);
     }
 
     private Recipe snapshot() {
@@ -454,17 +466,15 @@ public final class CameraActivity extends ComponentActivity {
         ui.filmMode = film;
         ui.showLook(look,strength);
         ui.frame.setVisibility(movie ? GONE : VISIBLE);
-        ui.frame.setSelected(frame);
-        ui.frame.setTextColor(frame ? GOLD : WHITE);
-        ui.frame.setBackground(frame ? ui.round(0x4affb552,7) : null);
+        ui.frame.setChecked(frame);
         ui.overlay.recipe = movie ? null : snapshot();
-        FrameLayout.LayoutParams zoomBox = (FrameLayout.LayoutParams)ui.zoomScroll.getLayoutParams();
-        int bottom = ui.dp(!movie && frame ? (film ? 24 : 40) : 12);
-        if (zoomBox.bottomMargin!=bottom) {
-            zoomBox.bottomMargin = bottom;
-            ui.zoomScroll.requestLayout();
-            ((FrameLayout.LayoutParams)ui.ruler.getLayoutParams()).bottomMargin = bottom+ui.dp(54);
-        }
+        ui.positionZoom();
+        if (session!=null && (movie || session.photo!=null)) showFlash();
+        getWindow().setStatusBarColor(ui.body());
+        getWindow().setNavigationBarColor(ui.body());
+        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(),ui);
+        bars.setAppearanceLightStatusBars(!film);
+        bars.setAppearanceLightNavigationBars(!film);
         ui.overlay.invalidate();
         ui.shutter.invalidate();
         prefs.edit().putBoolean("film",film).putString("look."+film,look.name())
@@ -500,89 +510,103 @@ public final class CameraActivity extends ComponentActivity {
         ui.flash.setVisibility(movie || session.flashes.size()>1 ? VISIBLE : INVISIBLE);
         if (movie) {
             ui.flash.setText(audio ? "녹음" : "무음");
-            ui.icon(ui.flash,audio ? MIC : MIC+"M3 3L21 21",audio ? "마이크 켜짐" : "마이크 꺼짐",audio ? GOLD : WHITE);
+            ui.icon(ui.flash,audio ? MIC : MIC+"M3 3L21 21",audio ? "마이크 켜짐" : "마이크 꺼짐",ui.toolColor(audio));
         } else {
             int mode = session.photo.getFlashMode();
             ui.flash.setText(mode == FLASH_MODE_AUTO ? "AUTO" : mode==FLASH_MODE_ON ? "ON" : "OFF");
             ui.icon(ui.flash,mode == FLASH_MODE_OFF ? OFF : FLASH,"플래시 " + ui.flash.getText(),
-                    mode==FLASH_MODE_OFF ? WHITE : GOLD);
+                    ui.toolColor(mode!=FLASH_MODE_OFF));
         }
     }
 
-    private void settings() {
-        List<String> items = new ArrayList<>();
-        items.add("격자선    " + (ui.overlay.grid ? "켬" : "끔"));
-        items.add("타이머    " + (timer==0 ? "끔" : timer+"초"));
-        items.add("필터 사용 시 원본도 저장    " + (original ? "켬" : "끔"));
+    void settings() {
+        ShootingSheet sheet = new ShootingSheet(ui);
+        boolean initialHigh = high, initialOriginal = original;
+        sheet.timer(timer,seconds -> timer = seconds);
+        sheet.toggle("격자선",ui.overlay.grid).setOnCheckedChangeListener((v,on) -> {
+            ui.overlay.grid = on;
+            ui.overlay.invalidate();
+            prefs.edit().putBoolean("grid",on).apply();
+        });
         if (!movie) {
-            items.add("해상도 우선    " + (high ? "켬" : "끔"));
-            items.add("촬영 후 미리보기    " + (prefs.getBoolean("review",false) ? "켬" : "끔"));
-            items.add("저장 전 확인    " + (prefs.getBoolean("ask",false) ? "켬" : "끔"));
+            sheet.toggle(film ? "필름 테두리" : "날짜 각인",frame).setOnCheckedChangeListener((v,on) -> {
+                frame = on;
+                applyColor();
+            });
+            sheet.toggle("해상도 우선",high).setOnCheckedChangeListener((v,on) -> {
+                high = on;
+                prefs.edit().putBoolean("high",on).apply();
+            });
         } else if (session.camera.getCameraInfo().hasFlashUnit()) {
-            items.add("동영상 조명    " + (torch ? "켬" : "끔"));
+            Switch light = sheet.toggle("동영상 조명",torch);
+            light.setOnClickListener(v -> {
+                if (!free()) { light.setChecked(torch); return; }
+                boolean desired = light.isChecked();
+                int id = generation;
+                light.setEnabled(false);
+                ListenableFuture<Void> change = session.camera.getCameraControl().enableTorch(desired);
+                change.addListener(() -> {
+                    if (generation != id) { sheet.dismiss(); return; }
+                    try { change.get(); torch = desired; }
+                    catch (Exception e) { message("조명을 조절할 수 없습니다"); }
+                    light.setChecked(torch);
+                    light.setEnabled(true);
+                },main);
+            });
+        }
+        sheet.toggle("효과 적용 시 원본도 저장",original).setOnCheckedChangeListener((v,on) -> {
+            original = on;
+            prefs.edit().putBoolean("original",on).apply();
+        });
+        if (!movie) {
+            Switch review = sheet.toggle("촬영 후 미리보기",prefs.getBoolean("review",false));
+            Switch ask = sheet.toggle("저장 전 확인",false);
+            Runnable sync = () -> {
+                boolean required = review.isChecked();
+                ask.setEnabled(!required);
+                ask.setChecked(required || prefs.getBoolean("ask",false));
+                ask.setText(required ? "저장 전 확인  ·  미리보기 포함" : "저장 전 확인");
+                ask.setAlpha(required ? .66f : 1);
+            };
+            sync.run();
+            review.setOnCheckedChangeListener((v,on) -> {
+                prefs.edit().putBoolean("review",on).apply();
+                sync.run();
+            });
+            ask.setOnCheckedChangeListener((v,on) -> {
+                if (v.isEnabled()) prefs.edit().putBoolean("ask",on).apply();
+            });
         }
         File[] retry = getFilesDir().listFiles((dir,name) -> name.startsWith("retry_"));
-        int retryIndex = items.size();
-        if (retry != null && retry.length>0 && pending==0) items.add("저장 재시도    "+retry.length+"개");
-        new AlertDialog.Builder(this).setTitle("촬영 설정").setItems(items.toArray(new String[0]),(dialog,index) -> {
-            if (!free()) return;
-            if (index == retryIndex) {
-                for (File file : retry) save(file,null,false);
-                return;
-            }
-            switch (index) {
-                case 0 -> {
-                    ui.overlay.grid = !ui.overlay.grid;
-                    ui.overlay.invalidate();
-                    prefs.edit().putBoolean("grid",ui.overlay.grid).apply();
-                }
-                case 1 -> new AlertDialog.Builder(this).setTitle("타이머").setItems(
-                        new String[]{"끔","3초","5초","10초"},(d,i) -> timer = new int[]{0,3,5,10}[i]).show();
-                case 2 -> {
-                    original = !original;
-                    prefs.edit().putBoolean("original",original).apply();
-                    if (movie) schedule();
-                }
-                case 3 -> {
-                    if (movie) {
-                        boolean desired = !torch;
-                        int id = generation;
-                        ListenableFuture<Void> change = session.camera.getCameraControl().enableTorch(desired);
-                        change.addListener(() -> {
-                            if (generation != id) return;
-                            try { change.get(); torch = desired; }
-                            catch (Exception e) { message("조명을 조절할 수 없습니다"); }
-                        },main);
-                    } else {
-                        high = !high;
-                        prefs.edit().putBoolean("high",high).apply();
-                        schedule();
-                    }
-                }
-                case 4,5 -> {
-                    String key = index == 4 ? "review" : "ask";
-                    prefs.edit().putBoolean(key,!prefs.getBoolean(key,false)).apply();
-                }
-            }
-        }).setNeutralButton("촬영 정보",(d,i) -> {
-            if (session == null) return;
-            StringBuilder report = new StringBuilder(Build.MANUFACTURER+" "+Build.MODEL+" · Android "+Build.VERSION.RELEASE);
-            report.append("\n").append(session.lens.description()).append("\n입력 → 저장 영역 (px)\n")
-                    .append(session.resolution()).append("\n\n기기 보고값\n").append(session.facts.describe())
-                    .append("\n\n현재 방향의 카메라와 센서");
-            for (CameraSession.Lens lens : lenses()) {
-                report.append("\n").append(lens.description());
-                ZoomState zoom = lens.info().getZoomState().getValue();
-                if (zoom!=null && lens.physical()==null)
-                    report.append("  ").append(CameraControls.format(zoom.getMinZoomRatio())).append("–")
-                            .append(CameraControls.format(zoom.getMaxZoomRatio())).append("×");
-            }
-            report.append("\n\n센서 목록은 기기 공개값이며 실제 연결은 촬영 조합에 따라 달라집니다. 배율만으로 광학 전환을 판단할 수 없습니다.");
-            new AlertDialog.Builder(this).setTitle("카메라 연결 정보").setMessage(report)
-                    .setNeutralButton("정보 복사",(dialog,index) -> getSystemService(ClipboardManager.class)
-                            .setPrimaryClip(ClipData.newPlainText("무제",report.toString())))
-                    .setPositiveButton("닫기",null).show();
-        }).show();
+        if (retry != null && retry.length>0 && pending==0)
+            sheet.action("저장 재시도  ·  "+retry.length+"개",() -> {
+                if (free()) for (File file : retry) save(file,null,false);
+            });
+        sheet.action("촬영 정보  ›",this::diagnostics);
+        sheet.setOnDismissListener(d -> {
+            if (resumed && (high!=initialHigh || (movie && original!=initialOriginal))) schedule();
+        });
+        sheet.show();
+    }
+
+    private void diagnostics() {
+        if (session == null) return;
+        StringBuilder report = new StringBuilder(Build.MANUFACTURER+" "+Build.MODEL+" · Android "+Build.VERSION.RELEASE);
+        report.append("\n").append(session.lens.description()).append("\n입력 → 저장 영역 (px)\n")
+                .append(session.resolution()).append("\n\n기기 보고값\n").append(session.facts.describe())
+                .append("\n\n현재 방향의 카메라와 센서");
+        for (CameraSession.Lens lens : lenses()) {
+            report.append("\n").append(lens.description());
+            ZoomState zoom = lens.info().getZoomState().getValue();
+            if (zoom!=null && lens.physical()==null)
+                report.append("  ").append(CameraControls.diagnostic(zoom.getMinZoomRatio())).append("–")
+                        .append(CameraControls.diagnostic(zoom.getMaxZoomRatio())).append("×");
+        }
+        report.append("\n\n센서 목록은 기기 공개값이며 실제 연결은 촬영 조합에 따라 달라집니다. 배율만으로 광학 전환을 판단할 수 없습니다.");
+        new AlertDialog.Builder(this).setTitle("카메라 연결 정보").setMessage(report)
+                .setNeutralButton("정보 복사",(dialog,index) -> getSystemService(ClipboardManager.class)
+                        .setPrimaryClip(ClipData.newPlainText("무제",report.toString())))
+                .setPositiveButton("닫기",null).show();
     }
 
     private void applyRotation() {

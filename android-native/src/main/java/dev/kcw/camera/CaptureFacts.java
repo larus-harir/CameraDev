@@ -25,7 +25,7 @@ final class CaptureFacts extends CameraCaptureSession.CaptureCallback {
         live = (sensor == null ? "센서 ID 미보고" : "활성 센서 " + sensor) + "  ·  " + mm;
         Float ratio = Build.VERSION.SDK_INT >= 30 ? result.get(CaptureResult.CONTROL_ZOOM_RATIO) : null;
         android.graphics.Rect crop = result.get(CaptureResult.SCALER_CROP_REGION);
-        if (ratio != null) live += "  ·  "+CameraControls.format(ratio)+"×";
+        if (ratio != null) live += "  ·  "+CameraControls.diagnostic(ratio)+"×";
         if (crop != null) live += "\n센서 영역 "+crop.toShortString();
         if (!photo) return;
         Integer flash = result.get(CaptureResult.FLASH_STATE);

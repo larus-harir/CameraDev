@@ -42,10 +42,14 @@ record Recipe(Look look, int strength, boolean film, boolean frame, long time, i
         int w = image.getWidth(), h = image.getHeight();
         float amount = strength/100f;
         float[] curve = new float[256], radius = new float[w];
+        int[] red = new int[256], green = new int[256], blue = new int[256];
         for (int i=0; i<256; i++) {
             float x=i/255f, low=1-x;
-            curve[i] = amount*(low*low*(x*look.shadows*2+low*look.blacks*.35f)
-                    + x*x*(low*look.highlights*2+x*look.whites*.35f) + (x-.5f)*look.dehaze);
+            float shadow = low*low*amount, light = x*x*amount;
+            curve[i] = shadow*x*look.shadows*2 + light*low*look.highlights*2;
+            red[i] = Math.round(shadow*look.shadowR + light*look.lightR);
+            green[i] = Math.round(shadow*look.shadowG);
+            blue[i] = Math.round(shadow*look.shadowB + light*look.lightB);
         }
         for (int x=0; x<w; x++) {
             float dx = (2*x+1f)/w-1;
@@ -67,8 +71,8 @@ record Recipe(Look look, int strength, boolean film, boolean frame, long time, i
                 seed = seed*1664525+1013904223;
                 int change = Math.round(curve[v] + amount*(edge*look.detail
                         + v*r*r*look.vignette*.01f + (seed>>16)*look.grain/65536f));
-                row[x] = 0xff000000 | (clip(((p>>16)&255)+change)<<16)
-                        | (clip(((p>>8)&255)+change)<<8) | clip((p&255)+change);
+                row[x] = 0xff000000 | (clip(((p>>16)&255)+change+red[v])<<16)
+                        | (clip(((p>>8)&255)+change+green[v])<<8) | clip((p&255)+change+blue[v]);
             }
             image.setPixels(row,0,w,0,y,w,1);
         }

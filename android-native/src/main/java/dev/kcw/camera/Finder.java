@@ -29,7 +29,19 @@ final class Finder extends FrameLayout {
     final ZoomScale ruler;
     final Shutter shutter;
     final IconButton flash, more, flip;
-    final TextView digital, film, filter, frame;
+    final TextView digital, film, filter, currentZoom, logo;
+    final Switch frame;
+    final LinearLayout stocks;
+    static final int INK=0xff20252a, SILVER=0xffe2e6e7, COPPER=0xffffac71, BLUE=0xff2556bb, BROWN=0xff211f1d;
+    static final String CAMERA_ICON = "M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0a4 4 0 1 1 8 0";
+    static final String VIDEO = "M3 6h12v12H3zM15 10l6-4v12l-6-4";
+    int accent() { return filmMode ? COPPER : BLUE; }
+    int ink() { return filmMode ? WHITE : INK; }
+    int body() { return filmMode ? BROWN : SILVER; }
+    private boolean overImage;
+    private boolean themed;
+    private boolean previousFilm;
+    private boolean previousWide;
     boolean filmMode;
     final TextView ratio, photo, movie, amount, bias, status, counter;
     final SeekBar strength, exposure;
@@ -64,12 +76,14 @@ final class Finder extends FrameLayout {
         flash = new IconButton();
         icon(flash,OFF,"플래시 끔",WHITE);
         ratio = label("3:4",15);
+        logo = label("Untitled",22);
+        logo.setTypeface(Typeface.create("serif",Typeface.BOLD_ITALIC));
+        logo.setLetterSpacing(-.04f);
+        logo.setFocusable(false);
         digital = label("DIGITAL",12);
         film = label("FILM",12);
         filter = label("",13);
-        filter.setTypeface(Typeface.create("monospace",Typeface.BOLD));
-        filter.setTextColor(GOLD);
-        filter.setBackground(round(0xff282621,7));
+        filter.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         more = new IconButton();
         icon(more,MORE,"촬영 설정",WHITE);
         bottom = row();
@@ -85,19 +99,26 @@ final class Finder extends FrameLayout {
         flip = new IconButton();
         flip.setBackground(round(0xff242526,32));
         icon(flip,FLIP,"전면·후면 전환",WHITE);
-        photo = label("사진",15);
-        movie = label("동영상",15);
+        photo = new IconButton();
+        movie = new IconButton();
         modes = row();
-        modes.addView(filter,dp(154),dp(44));
-        modes.addView(photo,dp(64),dp(48));
-        modes.addView(movie,dp(64),dp(48));
+        stocks = row();
+        stocks.setPadding(dp(3),dp(3),dp(3),dp(3));
+        stocks.addView(digital,dp(76),dp(38));
+        stocks.addView(film,dp(59),dp(38));
+        modes.addView(stocks,WRAP_CONTENT,WRAP_CONTENT);
+        modes.addView(filter,dp(159),dp(44));
         addView(modes);
         zoom = row();
         zoom.setBackground(round(GLASS,26));
         zoomScroll = scroll(zoom);
         stage.addView(zoomScroll);
+        currentZoom = label("",13);
+        currentZoom.setBackground(round(GLASS,16));
+        currentZoom.setVisibility(GONE);
+        stage.addView(currentZoom,at(dp(68),dp(30),BOTTOM|CENTER_HORIZONTAL,0));
         ruler = new ZoomScale(context);
-        ruler.setBackground(round(0xd8161719,12));
+        ruler.setBackground(round(0xff161719,12));
         LayoutParams scale = at(dp(288),dp(66),BOTTOM|CENTER_HORIZONTAL,0);
         scale.bottomMargin = dp(66);
         stage.addView(ruler,scale);
@@ -112,7 +133,7 @@ final class Finder extends FrameLayout {
         tray = row();
         tray.setOrientation(LinearLayout.VERTICAL);
         tray.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xb3101010,0xff101112}));
+                new int[]{0xea141516,0xff121314}));
         samples = row();
         sampleScroll = scroll(samples);
         sampleScroll.setFillViewport(true);
@@ -123,11 +144,15 @@ final class Finder extends FrameLayout {
         line.addView(amount,dp(62),dp(48));
         line.addView(strength,new LinearLayout.LayoutParams(0,dp(48),1));
         line.setPadding(dp(8),0,dp(12),0);
-        frame = label("",12);
-        line.addView(frame,dp(80),dp(48));
+        frame = new Switch(context);
+        frame.setSwitchPadding(dp(5));
+        frame.setTextColor(WHITE);
+        frame.setTextSize(11);
+        line.addView(frame,dp(113),dp(48));
         tray.addView(line,MATCH_PARENT,dp(48));
         tray.setVisibility(GONE);
-        stage.addView(tray,at(MATCH_PARENT,WRAP_CONTENT,BOTTOM,0));
+        addView(tray);
+        tray.setClickable(true);
         counter = label("",19);
         counter.setBackground(round(GLASS,24));
         counter.setVisibility(GONE);
@@ -215,15 +240,20 @@ final class Finder extends FrameLayout {
         bottom.removeAllViews();
         int orientation = horizontalScreen ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL;
         top.setOrientation(orientation);
+        logo.setRotation(horizontalScreen ? -90 : 0);
+        logo.setTextSize(horizontalScreen ? 14 : 20);
         bottom.setOrientation(orientation);
         modes.setOrientation(orientation);
-        for (View button : new View[]{flash,ratio,digital,film,more}) {
-            top.addView(button,horizontalScreen ? new LinearLayout.LayoutParams(MATCH_PARENT,0,1)
-                    : new LinearLayout.LayoutParams(0,dp(44),button==digital ? 1.4f : 1));
+        stocks.setOrientation(orientation);
+        for (TextView stock : new TextView[]{digital,film})
+            stock.getLayoutParams().width = dp(horizontalScreen ? 60 : stock==film ? 62 : 77);
+        for (View button : new View[]{flash,ratio,logo,photo,movie,more}) {
+            top.addView(button,horizontalScreen ? new LinearLayout.LayoutParams(MATCH_PARENT,0,button==logo ? 1.4f : 1)
+                    : new LinearLayout.LayoutParams(0,dp(46),button==logo ? 1.88f : 1));
         }
         for (View view : new View[]{recent,shutter,flip}) {
             if (bottom.getChildCount() > 0) bottom.addView(new Space(getContext()),new LinearLayout.LayoutParams(0,0,1));
-            int size = dp(view == shutter ? 80 : 50);
+            int size = dp(view == shutter ? 82 : 50);
             bottom.addView(view,size,size);
         }
         bottom.setPadding(dp(9),dp(9),dp(9),dp(9));
@@ -245,13 +275,14 @@ final class Finder extends FrameLayout {
             boolean side = w > h;
             if (landscape != side) arrangeBars(side);
             landscape = side;
-            styleTitle();
             int major = Math.max(w,h), minor = Math.min(w,h);
-            int header = dp(side ? 62 : 52), footer = dp(side ? 160 : 144);
+            int header = dp(side ? 62 : 56), footer = dp(side ? 168 : 152);
             // Leave the shutter outside the image. In wide mode float the top tools on the scene.
             boolean wide = !side && aspect > 1.6f;
             if (wide) header = 0;
-            top.setBackgroundColor(wide ? 0x6b000000 : Color.TRANSPARENT);
+            overImage = wide;
+            theme();
+            logo.setTextSize(side ? 14 : minor<dp(350) ? 17 : 21);
             int available = Math.max(1,major-header-footer);
             int length = Math.min(Math.round(minor*aspect),available);
             int breadth = Math.max(1,Math.round(length/aspect));
@@ -266,27 +297,34 @@ final class Finder extends FrameLayout {
             ((LayoutParams)counter.getLayoutParams()).topMargin = dp(wide ? 58 : 10);
             bottom.setLayoutParams(side ? at(dp(96),Math.min(minor,dp(340)),END|CENTER_VERTICAL,0)
                     : at(Math.min(minor,dp(340)),dp(96),BOTTOM|CENTER_HORIZONTAL,0));
-            LayoutParams modeBox = side ? at(dp(64),WRAP_CONTENT,END|CENTER_VERTICAL,0)
-                    : at(WRAP_CONTENT,dp(48),BOTTOM|CENTER_HORIZONTAL,0);
+            LayoutParams modeBox = side ? at(dp(72),WRAP_CONTENT,END|CENTER_VERTICAL,0)
+                    : at(Math.min(dp(400),minor),dp(54),BOTTOM|CENTER_HORIZONTAL,0);
             if (side) modeBox.setMarginEnd(dp(96));
             else modeBox.bottomMargin = dp(96);
             modes.setLayoutParams(modeBox);
-            filter.getLayoutParams().width = dp(side ? 62 : Math.min(157,Math.max(105,(int)(minor/getResources().getDisplayMetrics().density)-143)));
-            filter.getLayoutParams().height = dp(side ? 90 : 40);
-            filter.setTextSize(side ? 11 : 13);
-            for (TextView button : new TextView[]{photo,movie}) {
-                button.setTextSize(side ? 13 : 15);
-                button.getLayoutParams().width = dp(64);
-            }
-            zoomScroll.setLayoutParams(at(WRAP_CONTENT,dp(48),BOTTOM|CENTER_HORIZONTAL,12));
+            filter.getLayoutParams().width = side ? dp(70) : Math.min(dp(400),minor)-dp(162);
+            filter.getLayoutParams().height = dp(side ? 92 : 46);
+            filter.setTextSize(side ? 11 : minor<dp(350) ? 13 : 15);
+            styleTitle();
+            zoomScroll.setLayoutParams(at(WRAP_CONTENT,dp(46),BOTTOM|CENTER_HORIZONTAL,0));
+            LayoutParams drawer = at(side ? length : MATCH_PARENT,dp(124),BOTTOM,0);
+            if (side) drawer.setMarginStart(header+gap);
+            else drawer.bottomMargin=footer;
+            tray.setLayoutParams(drawer);
+            positionZoom();
             if (onGeometry != null) post(onGeometry);
         }
         super.onMeasure(width,height);
     }
 
     void setMode(boolean video, boolean recording) {
-        photo.setTextColor(video ? MUTED : GOLD);
-        movie.setTextColor(video ? GOLD : MUTED);
+        int selected = overImage ? WHITE : ink();
+        int passive = overImage ? 0xffc0c1c2 : filmMode ? 0xffaaa39b : 0xff6e777e;
+        icon((IconButton)photo,CAMERA_ICON,"사진",video ? passive : selected);
+        icon((IconButton)movie,VIDEO,"동영상",video ? selected : passive);
+        int bg = overImage || filmMode ? 0x32ffffff : 0x200e2240;
+        photo.setBackground(video ? null : round(bg,14));
+        movie.setBackground(video ? round(bg,14) : null);
         photo.setSelected(!video);
         movie.setSelected(video);
         modes.setVisibility(recording ? INVISIBLE : VISIBLE);
@@ -318,65 +356,134 @@ final class Finder extends FrameLayout {
         }
     }
 
+    void positionZoom() {
+        if (zoomScroll.getLayoutParams()==null || tray.getLayoutParams()==null) return;
+        int offset = dp(10);
+        if (overlay.recipe!=null && overlay.recipe.frame()) offset=dp(filmMode ? 21 : 36);
+        if (tray.getVisibility()==VISIBLE) {
+            int gap=0;
+            if (lastWidth>0) {
+                LayoutParams box=(LayoutParams)stage.getLayoutParams();
+                gap=landscape ? (lastHeight-box.height)/2 : lastHeight-dp(152)-box.topMargin-box.height;
+            }
+            offset=Math.max(offset,dp(132)-Math.max(0,gap));
+        }
+        if (((LayoutParams)zoomScroll.getLayoutParams()).bottomMargin==offset) return;
+        ((LayoutParams)zoomScroll.getLayoutParams()).bottomMargin=offset;
+        ((LayoutParams)ruler.getLayoutParams()).bottomMargin=offset+dp(49);
+        ((LayoutParams)currentZoom.getLayoutParams()).bottomMargin=offset+dp(48);
+        zoomScroll.requestLayout();
+        currentZoom.requestLayout();
+        ruler.requestLayout();
+    }
+
+    private void theme() {
+        if (themed && previousWide==overImage && previousFilm==filmMode) return;
+        themed=true;
+        previousWide=overImage;
+        previousFilm=filmMode;
+        setBackgroundColor(body());
+        int text = overImage ? WHITE : ink();
+        top.setBackgroundColor(overImage ? 0x80000000 : Color.TRANSPARENT);
+        icon(more,MORE,"촬영 설정",text);
+        icon(flip,FLIP,"전면·후면 전환",ink());
+        flip.setBackground(round(filmMode ? 0xff393531 : 0xffcbd1d4,27));
+        ratio.setTextColor(text);
+        logo.setTextColor(text);
+        stocks.setBackground(round(filmMode ? 0xff121110 : 0xffc7cdd0,13));
+        for (TextView mode : new TextView[]{digital,film}) {
+            boolean chosen = (mode==film)==filmMode;
+            mode.setSelected(chosen);
+            mode.setLetterSpacing(.04f);
+            mode.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
+            mode.setBackground(chosen ? round(filmMode ? COPPER : 0xfffbfdff,10) : null);
+            mode.setTextColor(chosen ? (filmMode ? BROWN : BLUE) : filmMode ? 0xffbfb7ac : 0xff434c54);
+        }
+        filter.setTextColor(ink());
+        filter.setTypeface(Typeface.create(filmMode ? "serif" : "sans-serif-medium",
+                filmMode ? Typeface.BOLD_ITALIC : Typeface.NORMAL));
+        int bright=filmMode ? COPPER : 0xff92c2ff;
+        android.content.res.ColorStateList tint=android.content.res.ColorStateList.valueOf(bright);
+        strength.setThumbTintList(tint);
+        strength.setProgressTintList(tint);
+        frame.setThumbTintList(new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_checked},{}},new int[]{bright,0xffacaeb0}));
+        frame.setTrackTintList(android.content.res.ColorStateList.valueOf(0xff646464));
+        setMode(shutter.video,shutter.recording);
+    }
+
+    int toolColor(boolean enabled) {
+        return overImage ? (enabled ? COPPER : WHITE) : enabled ? accent() : ink();
+    }
+
     void showLook(Look look, int value) {
         boolean raw = look == Look.CLEAN;
-        if (!raw) filmMode = look.film();
-        digital.setSelected(!filmMode);
-        film.setSelected(filmMode);
-        for (TextView mode : new TextView[]{digital,film}) {
-            mode.setBackground(mode.isSelected() ? round(0xff352b20,8) : null);
-            mode.setTextColor(mode.isSelected() ? GOLD : MUTED);
-        }
+        if (!raw) filmMode=look.film();
+        theme();
         activeLook = look;
         styleTitle();
         filter.setContentDescription("스타일 " + look.label);
-        frame.setText(filmMode ? "필름 테두리" : "날짜 각인");
+        frame.setText(filmMode ? "테두리" : "날짜");
         strength.setEnabled(!raw);
         strength.setProgress(raw ? 0 : value);
-        amount.setText(raw ? "원본" : value + "%");
-        for (int i = 0; i < samples.getChildCount(); i++) {
-            TextView item = (TextView) samples.getChildAt(i);
-            Look sample = (Look)item.getTag();
+        amount.setText(raw ? "원본" : value+"%");
+        for (int i=0;i<samples.getChildCount();i++) {
+            TextView item=(TextView)samples.getChildAt(i);
+            Look sample=(Look)item.getTag();
+            boolean selected=look==sample;
             item.setVisibility(sample==Look.CLEAN || sample.film()==filmMode ? VISIBLE : GONE);
-            item.setSelected(look == sample);
-            item.setTextColor(item.isSelected() ? GOLD : WHITE);
-            item.setBackground(item.isSelected() ? round(0x3affd388,12) : null);
+            item.setSelected(selected);
+            item.setTextColor(selected ? 0xff121313 : WHITE);
+            item.setBackground(selected ? round(filmMode ? COPPER : 0xffa6ceff,9) : null);
         }
     }
 
     private void styleTitle() {
-        String text = activeLook.shortName;
-        if (landscape) text = text.replace("  ","\n").replace("Lightroom","LR 01");
-        filter.setText(text + (landscape ? "\n" : "  ")+(tray.getVisibility()==VISIBLE ? "▾" : "▴"));
+        String name=activeLook.label;
+        filter.setText(name+(landscape ? "\n" : "   ")+(tray.getVisibility()==VISIBLE ? "⌄" : "⌃"));
+        GradientDrawable chip=round(activeLook.swatch,filmMode ? 2 : 8);
+        chip.setSize(dp(14),dp(14));
+        filter.setCompoundDrawablesWithIntrinsicBounds(landscape ? null : chip,landscape ? chip : null,null,null);
+        filter.setCompoundDrawablePadding(dp(4));
+        int inset = landscape ? 0 : Math.max(dp(6),
+                (filter.getLayoutParams().width - dp(25) - (int)filter.getPaint().measureText(filter.getText().toString()))/2);
+        filter.setPadding(inset,0,inset,0);
     }
 
     void samples(java.util.function.Consumer<Look> choose) {
-        // A small common scene makes differences in shadow and highlight tint visible.
-        int w = dp(56), h = dp(40);
-        Bitmap scene = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(scene);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setShader(new LinearGradient(0,0,0,h,new int[]{0xff80a9c9,0xfff4dac1,0xffc18872},null,Shader.TileMode.CLAMP));
-        c.drawPaint(p);
-        p.setShader(null);
-        p.setColor(0xfffff2d8);
-        c.drawCircle(w*.67f,h*.42f,h*.14f,p);
-        p.setColor(0xff657d79);
-        c.drawOval(-w*.5f,h*.48f,w*.8f,h*1.6f,p);
-        p.setColor(0xff38484c);
-        c.drawOval(w*.2f,h*.64f,w*1.5f,h*1.5f,p);
         for (Look look : Look.values()) {
-            TextView item = label(look==Look.LIGHTROOM ? "Lightroom" : look.label,12);
+            TextView item = label(look.label,11);
             item.setTag(look);
             item.setContentDescription(look.label);
-            item.setPadding(0,dp(6),0,dp(4));
-            BitmapDrawable swatch = new BitmapDrawable(getResources(),scene);
-            float[] matrix = look.matrix(100);
-            if (matrix!=null) swatch.setColorFilter(new ColorMatrixColorFilter(matrix));
-            item.setCompoundDrawablesWithIntrinsicBounds(null,swatch,null,null);
+            item.setPadding(0,dp(5),0,dp(3));
             item.setCompoundDrawablePadding(dp(4));
             item.setOnClickListener(v -> choose.accept(look));
-            samples.addView(item,dp(80),dp(72));
+            samples.addView(item,dp(88),dp(72));
+        }
+        swatches(null);
+    }
+
+    // Snapshot only on opening. The TextureView bitmap precedes the layer's color effect.
+    void swatches(Bitmap scene) {
+        int w=dp(76), h=dp(42);
+        Bitmap small=null;
+        if (scene!=null) small=android.media.ThumbnailUtils.extractThumbnail(scene,w,h);
+        for (int i=0;i<samples.getChildCount();i++) {
+            TextView item=(TextView)samples.getChildAt(i);
+            Look look=(Look)item.getTag();
+            Drawable swatch;
+            if (small!=null) {
+                swatch=new BitmapDrawable(getResources(),small);
+                float[] matrix=look.matrix(100);
+                if (matrix!=null) swatch.setColorFilter(new ColorMatrixColorFilter(matrix));
+            } else {
+                GradientDrawable bar=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                        new int[]{0xff1a1c22,look.swatch,0xfff9efe2});
+                bar.setSize(w,h);
+                bar.setCornerRadius(dp(5));
+                swatch=bar;
+            }
+            item.setCompoundDrawablesWithIntrinsicBounds(null,swatch,null,null);
         }
     }
 
@@ -408,17 +515,47 @@ final class Finder extends FrameLayout {
     final class Shutter extends View {
         boolean video, recording;
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private LinearGradient cap;
+        private int finish = -1;
+        @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) { cap=null; }
         Shutter(Context c) { super(c); setFocusable(true); }
         @Override protected void onDraw(Canvas c) {
             float x = getWidth()/2f, y = getHeight()/2f;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(3));
-            paint.setColor(filmMode ? GOLD : WHITE);
-            c.drawCircle(x,y,dp(37),paint);
+            float d=getResources().getDisplayMetrics().density;
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(video ? 0xffff584e : WHITE);
-            if (recording) c.drawRoundRect(x-dp(15),y-dp(15),x+dp(15),y+dp(15),dp(5),dp(5),paint);
-            else c.drawCircle(x,y,dp(isPressed() ? 27 : 31),paint);
+            paint.setColor(filmMode ? 0xff0c0c0b : 0xffaab2b6);
+            c.drawCircle(x,y,40*d,paint);
+            paint.setStrokeWidth(1.2f*d);
+            for(int i=0;i<60;i++) {
+                boolean mark=i%5==0;
+                paint.setColor(i==0 ? accent() : filmMode ? 0xff93887a : 0xff565f63);
+                c.drawLine(x,y-39*d,x,y-(mark ? 34:37)*d,paint);
+                c.rotate(6,x,y);
+            }
+            paint.setColor(0xff111315);
+            c.drawCircle(x,y,33*d,paint);
+            if (recording) {
+                paint.setColor(0xffff664a);
+                c.drawRoundRect(x-14*d,y-14*d,x+14*d,y+14*d,6*d,6*d,paint);
+            } else {
+                int surface = video ? 2 : filmMode ? 1 : 0;
+                if (cap==null || finish!=surface) {
+                    finish=surface;
+                    cap=new LinearGradient(0,y-30*d,0,y+30*d,video ? 0xffff8566 : filmMode ? 0xffffe0b9 : 0xffffffff,
+                            video ? 0xffcb3028 : filmMode ? 0xffe99253 : 0xffc6cfd6,Shader.TileMode.CLAMP);
+                }
+                paint.setShader(cap);
+                c.drawCircle(x,y,(isPressed()?26:30)*d,paint);
+                paint.setShader(null);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setColor(0x91ffffff);
+                c.drawCircle(x,y,(isPressed()?25:29)*d,paint);
+                if (!filmMode && !video) {
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(BLUE);
+                    c.drawCircle(x,y,4*d,paint);
+                }
+            }
         }
         @Override protected void drawableStateChanged() { super.drawableStateChanged(); invalidate(); }
     }

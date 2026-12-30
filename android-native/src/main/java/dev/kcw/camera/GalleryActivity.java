@@ -23,6 +23,7 @@ public final class GalleryActivity extends ComponentActivity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final List<Shot> shots = new ArrayList<>();
     private LinearLayout root;
+    private int accent;
     private GridView grid;
     private TextView title,action,back;
     private VideoView player;
@@ -45,7 +46,9 @@ public final class GalleryActivity extends ComponentActivity {
         WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xff0c0d0e);
+        boolean film = getSharedPreferences("camera",MODE_PRIVATE).getBoolean("film",false);
+        accent = film ? COPPER : 0xff99c6ff;
+        root.setBackgroundColor(film ? BROWN : 0xff171c22);
         ViewCompat.setOnApplyWindowInsetsListener(root,(v,insets) -> {
             var safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             v.setPadding(safe.left,safe.top,safe.right,safe.bottom);
@@ -53,16 +56,16 @@ public final class GalleryActivity extends ComponentActivity {
         });
         setContentView(root);
         LinearLayout header = new LinearLayout(this);
-        header.setBackgroundColor(0xff0c0d0e);
+        header.setPadding(dp(6),0,dp(6),0);
         root.addView(header,MATCH_PARENT,dp(56));
         back = button("닫기");
         back.setOnClickListener(v -> leave());
         title = button("무제");
         title.setTextColor(WHITE);
         action = button("불러오기");
-        header.addView(back,dp(80),MATCH_PARENT);
+        header.addView(back,dp(90),MATCH_PARENT);
         header.addView(title,new LinearLayout.LayoutParams(0,MATCH_PARENT,1));
-        header.addView(action,dp(100),MATCH_PARENT);
+        header.addView(action,dp(90),MATCH_PARENT);
         getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { leave(); }
         });
@@ -76,7 +79,7 @@ public final class GalleryActivity extends ComponentActivity {
         TextView b = new TextView(this);
         b.setText(text);
         b.setGravity(Gravity.CENTER);
-        b.setTextColor(GOLD);
+        b.setTextColor(accent);
         b.setTextSize(14);
         b.setFocusable(true);
         return b;
@@ -103,7 +106,9 @@ public final class GalleryActivity extends ComponentActivity {
     private void album() {
         reset();
         detail = false;
-        title.setText("무제");
+        title.setText("Untitled");
+        title.setTextSize(22);
+        title.setTypeface(Typeface.create("serif",Typeface.BOLD_ITALIC));
         back.setText("닫기");
         action.setText("불러오기");
         action.setEnabled(true);
@@ -112,6 +117,7 @@ public final class GalleryActivity extends ComponentActivity {
                 .setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),1));
         grid = new GridView(this);
         grid.setNumColumns(3);
+        grid.setPadding(dp(4),0,dp(4),0);
         grid.setHorizontalSpacing(dp(2));
         grid.setVerticalSpacing(dp(2));
         root.addView(grid,new LinearLayout.LayoutParams(MATCH_PARENT,0,1));
@@ -196,6 +202,8 @@ public final class GalleryActivity extends ComponentActivity {
         back.setText("목록");
         action.setText("");
         action.setOnClickListener(null);
+        title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        title.setTextSize(15);
         title.setText(shot.video ? "동영상" : "사진");
         if (shot.video) {
             player = new VideoView(this);
@@ -252,23 +260,35 @@ public final class GalleryActivity extends ComponentActivity {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         LinearLayout strip = new LinearLayout(this);
         scroll.addView(strip);
+        scroll.setHorizontalScrollBarEnabled(false);
+        SeekBar amount = new SeekBar(this);
+        amount.setEnabled(false);
+        amount.setThumbTintList(android.content.res.ColorStateList.valueOf(accent));
+        amount.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));
+        Bitmap thumb = android.media.ThumbnailUtils.extractThumbnail(source,dp(78),dp(56));
         for (Look style : Look.values()) {
             TextView item = button(style.label);
-            item.setTextColor(style==look ? GOLD : MUTED);
-            item.setPadding(dp(14),0,dp(14),0);
-            strip.addView(item,WRAP_CONTENT,dp(48));
+            item.setTextSize(11);
+            item.setTextColor(style==look ? accent : MUTED);
+            item.setCompoundDrawablePadding(dp(6));
+            android.graphics.drawable.BitmapDrawable sample = new android.graphics.drawable.BitmapDrawable(getResources(),thumb);
+            float[] matrix = style.matrix(100);
+            if (matrix!=null) sample.setColorFilter(new ColorMatrixColorFilter(matrix));
+            item.setCompoundDrawablesWithIntrinsicBounds(null,sample,null,null);
+            strip.addView(item,dp(88),dp(100));
             item.setOnClickListener(v -> {
                 if (saving) return;
                 look = style;
+                amount.setEnabled(style!=Look.CLEAN);
+                scroll.smoothScrollTo(v.getLeft()+(v.getWidth()-scroll.getWidth())/2,0);
                 for (int i=0; i<strip.getChildCount(); i++) {
                     TextView choice = (TextView)strip.getChildAt(i);
-                    choice.setTextColor(choice==v ? GOLD : MUTED);
+                    choice.setTextColor(choice==v ? accent : MUTED);
                 }
                 queuePreview();
             });
         }
-        root.addView(scroll,MATCH_PARENT,dp(48));
-        SeekBar amount = new SeekBar(this);
+        root.addView(scroll,MATCH_PARENT,dp(100));
         amount.setContentDescription("스타일 강도");
         amount.setProgress(100);
         amount.setOnSeekBarChangeListener(new CameraControls.Slider() {

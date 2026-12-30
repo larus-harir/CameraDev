@@ -30,7 +30,8 @@ final class CameraControls {
     Runnable lensChooser;
     private float factor = 1;
     private float min, max;
-    private TextView readout;
+    private boolean zoomable;
+    private final Runnable hold = this::openScale;
 
     CameraControls(Finder ui) {
         this.ui = ui;
@@ -57,6 +58,8 @@ final class CameraControls {
             tap.onTouchEvent(e);
             return true;
         });
+        ui.currentZoom.setOnTouchListener(this::drag);
+        ui.currentZoom.setOnClickListener(v -> { openScale(); ui.ruler.release(); });
         ui.exposure.setContentDescription("노출 보정");
         ui.exposure.setOnSeekBarChangeListener(new Slider() {
             @Override public void changed(int progress) {
@@ -84,13 +87,14 @@ final class CameraControls {
     }
 
     void bind(CameraSession next) {
-        if (session!=null && readout!=null) {
+        if (session!=null && zoomable) {
             previousId = session.lens.id();
             previousFacing = session.lens.info().getLensFacing();
             lastZoom = requestedZoom;
         }
         session = next;
         waitingShutter = null;
+        ui.removeCallbacks(hold);
         ui.removeCallbacks(shutterDeadline);
         clearFocus();
         evId++;
@@ -98,39 +102,33 @@ final class CameraControls {
         zoomPosted = false;
         inFlight = false;
         ui.ruler.setVisibility(GONE);
+        ui.currentZoom.setVisibility(GONE);
         ui.zoom.removeAllViews();
         ui.zoomScroll.setVisibility(GONE);
-        if (next == null) { readout = null; return; }
+        if (next == null) { zoomable = false; return; }
         ZoomState state = next.camera.getCameraInfo().getZoomState().getValue();
         if (lensChooser != null) {
             TextView button = ui.label(next.lens.physical() == null && next.lens.factor()==1 ?
                     "렌즈" : next.lens.title().replace("  ","\n"),12);
-            button.setTextColor(Finder.GOLD);
+            button.setTextColor(Finder.WHITE);
             button.setOnClickListener(v -> lensChooser.run());
             ui.zoom.addView(button,ui.dp(52),ui.dp(48));
         }
-        readout = null;
+        zoomable = false;
         if (state != null && next.lens.physical() == null && state.getMaxZoomRatio()>state.getMinZoomRatio()) {
             factor = next.lens.factor() > 0 ? next.lens.factor() : 1;
             min = state.getMinZoomRatio();
             max = state.getMaxZoomRatio();
             requestedZoom = state.getZoomRatio();
-            readout = ui.label("",14);
-            readout.setTextColor(Finder.GOLD);
-            readout.setBackground(ui.round(0x17ffffff,24));
-            readout.setOnClickListener(v -> zoom(1));
-            readout.setOnTouchListener(this::drag);
-            ui.zoom.addView(readout,ui.dp(67),ui.dp(48));
-            // Keep stops fixed: a button labelled 2× always requests exactly that ratio.
-            for (float stop : CameraSession.stops(min*factor,max*factor)) {
-                TextView button = ui.label(format(stop),14);
-                button.setTag(stop);
-                button.setOnClickListener(v -> zoom(stop/factor));
-                ui.zoom.addView(button,ui.dp(46),ui.dp(48));
-            }
+            zoomable = true;
+            buttons(min*factor,max*factor);
+        } else if (next.lens.physical()!=null) {
+            TextView auto = ui.label("기본",13);
+            auto.setOnClickListener(v -> defaultLens.run());
+            ui.zoom.addView(auto,ui.dp(52),ui.dp(48));
         }
         showZoom(state);
-        if (readout!=null && previousFacing==next.lens.info().getLensFacing()
+        if (zoomable && previousFacing==next.lens.info().getLensFacing()
                 && next.lens.id().equals(previousId) && lastZoom!=requestedZoom) {
             zoom(lastZoom);
             ui.ruler.setVisibility(GONE);
@@ -157,25 +155,56 @@ final class CameraControls {
         if (next!=null) next.run();
     }
 
+    Runnable defaultLens;
+    static String diagnostic(float value) { return String.format(Locale.US,"%.3f",value); }
+
     static String format(float value) {
-        return String.format(Locale.US,"%.2f",value).replaceAll("0+$","").replaceAll("[.]$","");
+        return String.format(Locale.US,"%.1f",value).replaceFirst("[.]0$","");
+    }
+
+    void buttons(float low,float high) {
+        for (float stop : CameraSession.stops(low,high)) {
+            TextView button = ui.label(format(stop)+"×",13);
+            button.setTag(stop);
+            button.setContentDescription(format(stop)+"배, 길게 눌러 미세 조절");
+            button.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                zoom(stop/factor,false);
+            });
+            button.setOnTouchListener(this::drag);
+            ui.zoom.addView(button,ui.dp(47),ui.dp(46));
+        }
     }
 
     void showZoom(ZoomState state) {
-        if (session == null || ui.zoom.getChildCount()==0) return;
-        if (ui.tray.getVisibility() != VISIBLE) ui.zoomScroll.setVisibility(VISIBLE);
-        if (state == null || readout == null) return;
-        float current = state.getZoomRatio()*factor;
-        readout.setText(format(current)+"× ↔");
-        readout.setContentDescription("현재 "+format(current)+"배, 탭하면 기본 배율, 좌우로 밀어 조절");
+        if (session==null || ui.zoom.getChildCount()==0) return;
+        ui.zoomScroll.setVisibility(VISIBLE);
+        if (state!=null && zoomable) paintZoom(state.getZoomRatio()*factor);
+    }
+
+    void paintZoom(float current) {
+        String value = format(current);
+        boolean atStop = false;
         for (int i=0; i<ui.zoom.getChildCount(); i++) {
             TextView button = (TextView)ui.zoom.getChildAt(i);
             if (!(button.getTag() instanceof Float stop)) continue;
-            boolean active = Math.abs(stop-current)<.005;
+            boolean active = format(stop).equals(value);
+            atStop |= active;
+            if (active==button.isSelected() && button.getBackground()!=null) continue;
             button.setSelected(active);
-            button.setTextColor(active ? Finder.GOLD : Finder.WHITE);
-            button.setBackground(active ? ui.round(0x35ffb552,24) : null);
+            button.setTextColor(active ? 0xff121418 : Finder.WHITE);
+            button.setBackground(ui.round(active ? Finder.WHITE : 0,24));
         }
+        ui.currentZoom.setText(value+"×");
+        ui.currentZoom.setVisibility(atStop ? GONE : VISIBLE);
+    }
+
+    private void openScale() {
+        if (session==null || !zoomable) return;
+        dragging = true;
+        ui.zoom.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        ui.ruler.show(min*factor,max*factor,requestedZoom*factor);
+        ui.ruler.hold();
     }
 
     static float slide(float initial, float travel, float low, float high) {
@@ -187,23 +216,38 @@ final class CameraControls {
             case MotionEvent.ACTION_DOWN -> {
                 v.getParent().requestDisallowInterceptTouchEvent(true);
                 dragging = false;
+                ui.removeCallbacks(hold);
+                ui.postDelayed(hold,340);
                 dragStart = event.getRawX();
                 scaleBase = requestedZoom;
             }
             case MotionEvent.ACTION_MOVE -> {
                 float dx = event.getRawX()-dragStart;
-                if (Math.abs(dx)>ui.dp(5)) dragging = true;
-                if (dragging) zoom(slide(scaleBase,dx/ui.dp(96),min,max));
+                if (!dragging && Math.abs(dx)>ui.dp(5)) {
+                    ui.removeCallbacks(hold);
+                    dragging = true;
+                }
+                if (dragging) {
+                    zoom(slide(scaleBase,dx/ui.dp(122),min,max));
+                    ui.ruler.hold();
+                }
             }
-            case MotionEvent.ACTION_UP -> { if (!dragging) v.performClick(); }
+            case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                ui.removeCallbacks(hold);
+                if (!dragging && event.getActionMasked()==MotionEvent.ACTION_UP) v.performClick();
+                ui.ruler.release();
+            }
         }
         return true;
     }
 
-    private void zoom(float ratio) {
-        if (session == null || readout == null) return;
+    private void zoom(float ratio) { zoom(ratio,true); }
+
+    private void zoom(float ratio,boolean fine) {
+        if (session == null || !zoomable) return;
         requestedZoom = Math.max(min,Math.min(max,ratio));
-        if (ui.tray.getVisibility()!=VISIBLE) ui.ruler.show(min*factor,max*factor,requestedZoom*factor);
+        if (fine) ui.ruler.show(min*factor,max*factor,requestedZoom*factor);
+        else ui.ruler.setVisibility(GONE);
         if (!zoomPosted) {
             zoomPosted = true;
             ui.postOnAnimation(applyZoom);
