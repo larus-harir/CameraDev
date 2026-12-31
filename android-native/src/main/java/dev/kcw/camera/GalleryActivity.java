@@ -47,8 +47,8 @@ public final class GalleryActivity extends ComponentActivity {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         boolean film = getSharedPreferences("camera",MODE_PRIVATE).getBoolean("film",false);
-        accent = film ? COPPER : 0xff99c6ff;
-        root.setBackgroundColor(film ? BROWN : 0xff171c22);
+        accent = film ? HONEY : MINT;
+        root.setBackgroundColor(film ? CHARCOAL : GRAPHITE);
         ViewCompat.setOnApplyWindowInsetsListener(root,(v,insets) -> {
             var safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             v.setPadding(safe.left,safe.top,safe.right,safe.bottom);
@@ -271,10 +271,8 @@ public final class GalleryActivity extends ComponentActivity {
             item.setTextSize(11);
             item.setTextColor(style==look ? accent : MUTED);
             item.setCompoundDrawablePadding(dp(6));
-            android.graphics.drawable.BitmapDrawable sample = new android.graphics.drawable.BitmapDrawable(getResources(),thumb);
-            float[] matrix = style.matrix(100);
-            if (matrix!=null) sample.setColorFilter(new ColorMatrixColorFilter(matrix));
-            item.setCompoundDrawablesWithIntrinsicBounds(null,sample,null,null);
+            Finder.thumbnail(item,thumb,style,io);
+            item.setBackgroundColor(style==look ? 0x27ffffff : 0);
             strip.addView(item,dp(88),dp(100));
             item.setOnClickListener(v -> {
                 if (saving) return;
@@ -284,6 +282,7 @@ public final class GalleryActivity extends ComponentActivity {
                 for (int i=0; i<strip.getChildCount(); i++) {
                     TextView choice = (TextView)strip.getChildAt(i);
                     choice.setTextColor(choice==v ? accent : MUTED);
+                    choice.setBackgroundColor(choice==v ? 0x27ffffff : 0);
                 }
                 queuePreview();
             });

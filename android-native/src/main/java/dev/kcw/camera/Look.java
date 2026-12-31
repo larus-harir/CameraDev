@@ -1,58 +1,106 @@
 package dev.kcw.camera;
 
 /**
- * Enum keys are persisted by 1.2. Rows are the RGB channel mixer and pedestal
- * in 8-bit units. A second, luminance-indexed pass adds density and split tones.
+ * Independent sRGB renderings. Camera and stock names describe visual references,
+ * not manufacturer's transforms. The mixer also supplies the video / legacy look.
+ * Tone, hue sectors, detail and grain are shared between Recipe and LiveTone.
  */
 enum Look {
-    CLEAN("원본",0xffc9c6bd,0,0,0,0,0,0,0,0,0,0,
+    CLEAN("원본",0xffc9c6bd,
+            new Tone(0,0,0,0,0,0,0),new Hue(0,0,0,0),new Texture(0,0,0,0),
             1,0,0,0, 0,1,0,0, 0,0,1,0),
-    CRISP("Classic CCD",0xff4289fd,-7,1,0,0,0,0,0,-3,0,.32f,
-            1.27f,-.12f,-.07f,-9, -.09f,1.20f,.01f,-9, -.03f,-.17f,1.26f,6),
-    PORTRAIT("Soft CCD",0xffff9bad,19,-16,5,2,5,4,0,0,0,-.22f,
-            .92f,.05f,.05f,18, .05f,.91f,.04f,12, .08f,.14f,.77f,18),
-    VIVID("Chrome",0xff09b6b4,-19,-10,0,6,5,5,-3,-9,0,.45f,
-            1.41f,-.05f,-.21f,-15, -.17f,1.19f,.11f,-11, -.18f,-.09f,1.28f,2),
-    SNAP("Flash Snap",0xffc6a7ff,-22,27,6,-1,7,2,3,-30,3,.45f,
-            1.19f,.04f,.02f,-27, .02f,1.19f,.02f,-28, .04f,.05f,1.11f,-10),
 
-    LIGHTROOM("Daylight",0xffed9b44,6,-12,0,2,6,0,-9,-6,5,.08f,
-            1.16f,-.02f,-.08f,5, -.04f,1.12f,-.04f,3, -.10f,.04f,.96f,12),
-    AMBER("Amber 98",0xffe47138,8,-23,6,0,4,1,-12,-10,14,-.14f,
-            .99f,.06f,-.07f,23, -.015f,.91f,.02f,15, .015f,.09f,.65f,21),
-    GREEN("Quiet Green",0xff79af82,6,-14,-6,7,4,0,-6,-7,10,-.08f,
-            .83f,.09f,.025f,5, .03f,.93f,-.03f,22, .015f,.19f,.65f,20),
-    BLUE("Blue Hour",0xff7795fc,-13,-12,-5,7,17,11,-12,-16,9,.12f,
-            1.22f,-.21f,.09f,-15, -.17f,1.03f,.15f,1, -.13f,.02f,1.04f,30),
-    ROSE("Rose 160",0xffde8c83,16,-21,6,-2,3,5,-5,-5,8,-.12f,
-            1.01f,.005f,-.035f,21, .055f,.83f,.025f,11, .10f,.045f,.73f,18),
-    NOIR("Noir 400",0xffa3a2a2,-15,-22,0,0,0,0,0,-24,25,.50f,
-            .284884f,.958368f,.096748f,-47.42f, .284884f,.958368f,.096748f,-47.42f,
-            .284884f,.958368f,.096748f,-47.42f);
+    // ILCE-7M4 FL: crisp luminance separation, calmer chroma, blue-green depth.
+    SONY("Sony Style",0xff85abb7,
+            new Tone(-34,13,-7,4,8,1,-5),new Hue(-.05f,.08f,.16f,.14f),
+            new Texture(.24f,-4,0,0),
+            .90f,.21f,-.07f,-7, .07f,.92f,.08f,-7, .055f,.16f,.86f,-6),
+    // R6 II Portrait: lift warm midtones toward rose without lifting blues too.
+    CANON("Canon Style",0xffeaa09a,
+            new Tone(23,-12,3,0,3,6,-1),new Hue(.24f,-.09f,-.08f,-.04f),
+            new Texture(-.20f,0,0,0),
+            1.04f,-.03f,-.04f,14, .01f,.94f,.005f,10, .03f,.03f,.88f,13),
+    // Z 8 Landscape: strong local separation, saturated foliage and deep skies.
+    NIKON("Nikon Style",0xffefc541,
+            new Tone(-17,8,2,1,0,4,-6),new Hue(.03f,.28f,.24f,-.08f),
+            new Texture(.51f,-3,0,0),
+            1.26f,-.09f,-.09f,-9, -.10f,1.23f,-.055f,-8, -.09f,-.13f,1.28f,-7),
+
+    GOLD("Gold 200",0xffe5a538,
+            new Tone(9,-29,8,3,1,10,-15),new Hue(.08f,-.16f,-.12f,.11f),
+            new Texture(.02f,-9,14,.95f),
+            1.07f,.05f,-.10f,13, -.012f,.98f,.00f,14, -.06f,.12f,.78f,16),
+    ULTRA("UltraMax 400",0xffed6436,
+            new Tone(-16,-5,11,6,5,10,-10),new Hue(.04f,.12f,.23f,.16f),
+            new Texture(.17f,-10,20,1.35f),
+            1.29f,-.09f,-.12f,-2, -.085f,1.21f,-.10f,-2, -.09f,-.12f,1.20f,4),
+    PORTRA("Portra 400",0xffdfa6a3,
+            new Tone(15,-31,5,3,5,4,-4),new Hue(.11f,-.10f,-.02f,.08f),
+            new Texture(-.09f,-5,9,.74f),
+            .95f,.045f,-.09f,24, .035f,.84f,.02f,20, .025f,.105f,.72f,22),
+    // 5219: a tungsten-biased scan, not a second automatic white balance.
+    VISION("500T",0xff568fad,
+            new Tone(-12,-29,-4,5,13,15,-14),new Hue(.20f,-.10f,.13f,.32f),
+            new Texture(.06f,-13,15,1.12f),
+            1.17f,-.16f,.035f,-5, -.08f,1.03f,.07f,4, -.105f,.04f,1.025f,21),
+    FUJI("Superia 400",0xff6bb982,
+            new Tone(-4,-10,-4,6,3,5,2),new Hue(.09f,.21f,-.02f,.25f),
+            new Texture(.11f,-8,18,1.24f),
+            1.02f,-.12f,.03f,12, -.035f,1.05f,-.08f,19, -.015f,.09f,.845f,17),
+    // Medium-contrast HP5 Plus at box speed. Neutral channel equality is retained
+    // through the entire pass, including the luminance-only grain.
+    HP5("HP5 Plus",0xffa9aba6,
+            new Tone(-13,-3,0,0,0,0,0),new Hue(0,0,0,0),
+            new Texture(.32f,-13,25,1.60f),
+            .305f,.665f,.09f,-7, .305f,.665f,.09f,-7, .305f,.665f,.09f,-7);
+
+    // Curve and shadow/highlight offsets use 8-bit code values.
+    record Tone(float low,float high,float shadowR,float shadowG,float shadowB,float lightR,float lightB) {}
+    record Hue(float orange,float leaf,float blue,float aqua) {}
+    record Texture(float detail,float vignette,float grain,float scale) {}
 
     final String label;
     final int swatch;
-    final float shadows, highlights, shadowR, shadowG, shadowB, lightR, lightB, vignette, grain, detail;
+    final Tone tone;
+    final Hue hue;
+    final float detail,vignette,grain,scale;
     private final float[] rows;
 
-    Look(String label,int swatch,float shadows,float highlights,float shadowR,float shadowG,
-         float shadowB,float lightR,float lightB,float vignette,float grain,float detail,float... rows) {
-        this.label = label;
-        this.swatch = swatch;
-        this.shadows = shadows;
-        this.highlights = highlights;
-        this.shadowR = shadowR;
-        this.shadowG = shadowG;
-        this.shadowB = shadowB;
-        this.lightR = lightR;
-        this.lightB = lightB;
-        this.vignette = vignette;
-        this.grain = grain;
-        this.detail = detail;
-        this.rows = rows;
+    Look(String label,int swatch,Tone tone,Hue hue,Texture texture,float... rows) {
+        this.label=label;
+        this.swatch=swatch;
+        this.tone=tone;
+        this.hue=hue;
+        this.detail=texture.detail();
+        this.vignette=texture.vignette();
+        this.grain=texture.grain();
+        this.scale=texture.scale();
+        this.rows=rows;
     }
 
-    boolean film() { return ordinal()>=LIGHTROOM.ordinal(); }
+    boolean film() { return ordinal()>=GOLD.ordinal(); }
+
+    /** 1.2 and 1.3 saved enum keys, including the retired flash-inspired grade. */
+    static Look restore(String key, boolean film) {
+        Look fallback = film ? ULTRA : SONY;
+        if (key==null) return fallback;
+        Look choice = switch (key) {
+            case "CRISP", "SNAP" -> SONY;
+            case "PORTRAIT" -> CANON;
+            case "VIVID" -> NIKON;
+            case "AMBER" -> GOLD;
+            case "LIGHTROOM" -> ULTRA;
+            case "ROSE" -> PORTRA;
+            case "BLUE" -> VISION;
+            case "GREEN" -> FUJI;
+            case "NOIR" -> HP5;
+            default -> {
+                try { yield valueOf(key); }
+                catch (IllegalArgumentException badKey) { yield fallback; }
+            }
+        };
+        return choice==CLEAN || choice.film()==film ? choice : fallback;
+    }
 
     float[] matrix(int percent) {
         if (this==CLEAN || percent<=0) return null;

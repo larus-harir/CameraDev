@@ -23,7 +23,7 @@ public class ProofTest {
         view.layout(0,0,width,height);
         Bitmap image=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
         Canvas canvas=new Canvas(image);
-        canvas.drawColor(Finder.SILVER);
+        canvas.drawColor(Finder.GRAPHITE);
         view.draw(canvas);
         save(image,"Render-"+name);
         if ("Gallery".equals(name)) assertNotEquals(image.getPixel(48,110),image.getPixel(170,130));
@@ -49,7 +49,7 @@ public class ProofTest {
             assertTrue(ask.isChecked());
             assertTrue(prefs.getBoolean("frame.false",false));
             assertTrue(prefs.getBoolean("grid",false));
-            screen(scroll,480,"Settings");
+            screen(scroll,565,"Settings");
             review.performClick();
             assertTrue(ask.isEnabled());
             assertFalse(ask.isChecked());
@@ -131,29 +131,26 @@ public class ProofTest {
         String folder = System.getenv("STUDIO");
         Assume.assumeNotNull(folder);
         int w=400,h=840;
-        for (Look look : new Look[]{Look.CRISP,Look.AMBER,Look.GREEN}) {
+        for (Look look : new Look[]{Look.SONY,Look.GOLD,Look.FUJI}) {
             Finder ui = new Finder(org.robolectric.RuntimeEnvironment.getApplication());
             ui.samples(l -> {});
             ui.status.setVisibility(android.view.View.GONE);
             ui.setMode(false,false);
             ui.filmMode=look.film();
-            ui.tray.setVisibility(look==Look.GREEN ? android.view.View.VISIBLE : android.view.View.GONE);
+            ui.tray.setVisibility(look==Look.FUJI ? android.view.View.VISIBLE : android.view.View.GONE);
             ui.showLook(look,100);
-            ui.frame.setChecked(true);
+
             ui.flash.setText("OFF");
             ui.icon(ui.flash,Finder.OFF,"플래시 OFF",ui.ink());
-            CameraControls controls=new CameraControls(ui);
-            controls.buttons(.57f,5);
-            controls.paintZoom(1);
-            ui.zoomScroll.setVisibility(android.view.View.VISIBLE);
+            new InteractionTest.Rig(ui);
             ui.overlay.recipe=new Recipe(look,100,look.film(),true,1767268800000L,12);
             int exact=android.view.View.MeasureSpec.EXACTLY;
             ui.measure(android.view.View.MeasureSpec.makeMeasureSpec(w,exact),
                        android.view.View.MeasureSpec.makeMeasureSpec(h,exact));
             ui.layout(0,0,w,h);
-            if (look==Look.GREEN) assertTrue(ui.stage.getTop()+ui.zoomScroll.getBottom()<=ui.tray.getTop());
+            if (look==Look.FUJI) assertTrue(ui.stage.getTop()+ui.zoomScroll.getBottom()<=ui.tray.getTop());
             Bitmap source=BitmapFactory.decodeFile(folder+"/1.jpg");
-            ui.swatches(source);
+            ui.swatches(source,Runnable::run);
             Bitmap scene=android.media.ThumbnailUtils.extractThumbnail(source,ui.stage.getWidth(),
                     ui.stage.getHeight()).copy(Bitmap.Config.ARGB_8888,true);
             new Recipe(look,100,look.film(),false,0,0).apply(scene,null);
@@ -162,8 +159,19 @@ public class ProofTest {
                        android.view.View.MeasureSpec.makeMeasureSpec(h,exact));
             ui.layout(0,0,w,h);
             Bitmap screen=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+            if (look==Look.FUJI) {
+                android.view.View item=ui.samples.findViewWithTag(look);
+                ui.sampleScroll.scrollTo(item.getLeft()+(item.getWidth()-ui.sampleScroll.getWidth())/2,0);
+            }
             ui.draw(new Canvas(screen));
             save(screen,"Render-"+look.name());
+            if (look==Look.SONY) {
+                ui.meter.show(w*.45f,h*.31f,true,80,0);
+                ui.meter.setAlpha(1);
+                ui.meter.value(3,-6,6,1/3f,true);
+                ui.draw(new Canvas(screen));
+                save(screen,"Render-EV");
+            }
         }
     }
     static void save(Bitmap image,String name) throws IOException {
@@ -177,8 +185,8 @@ public class ProofTest {
     @Test public void contactSheets() throws Exception {
         String folder=System.getenv("STUDIO");
         Assume.assumeNotNull(folder);
-        String[] scenes={"Portrait","Landscape","Night","Interior","Backlight"};
-        int[] keys={7,1,2,6,4};
+        String[] scenes={"Portrait","Landscape","Night","Interior","Backlight","City"};
+        int[] keys={7,1,2,6,4,11};
         Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         for(int j=0;j<keys.length;j++) {
             Bitmap source=BitmapFactory.decodeFile(folder+"/"+keys[j]+".jpg");
@@ -199,7 +207,7 @@ public class ProofTest {
             c.drawText("0"+(j+1)+"    /    "+scenes[j],46,h*.48f+54,p);
             p.setTextSize(18);
             p.setColor(0xffb9b9b9);
-            c.drawText("DIGITAL  04      FILM  06    100%",46,h*.48f+102,p);
+            c.drawText("DIGITAL  03      FILM  06    100%",46,h*.48f+102,p);
             int i=1;
             for(Look look:Look.values()) {
                 Bitmap frame=base.copy(Bitmap.Config.ARGB_8888,true);
@@ -215,6 +223,14 @@ public class ProofTest {
                 i++;
                 frame.recycle();
             }
+            int x=24+i%cols*(w+16),y=26+i/cols*(h+65);
+            p.setTextSize(20);
+            p.setColor(0xffa3ead5);
+            c.drawText("D   /   DIGITAL",x+32,y+h*.45f,p);
+            p.setColor(0xffffc780);
+            c.drawText("F   /   FILM",x+32,y+h*.45f+38,p);
+            p.setColor(0xffb9b9b9);
+            c.drawText("Untitled  1.4     –     sRGB",x+32,y+h*.45f+96,p);
             save(page,scenes[j]);
             page.recycle();
             source.recycle();

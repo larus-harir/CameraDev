@@ -5,77 +5,43 @@ import android.widget.*;
 import androidx.camera.core.*;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.util.*;
-import java.util.concurrent.*;
+import java.util.concurrent.TimeUnit;
 import static android.view.View.*;
 
-/** Gestures are tied to one live session. Superseded focus/EV responses cannot repaint a new one. */
+/** One desired field of view for all gestures, one owner per pointer stream. */
 final class CameraControls {
+    interface SwitchLens { boolean change(int index,float field); }
     private final Finder ui;
-    private CameraSession session;
-    private float requestedZoom;
-    private int focusId, evId;
-    private final Runnable hide = () -> clearFocus();
-    private final Runnable applyZoom = () -> sendZoom();
-    private boolean zoomPosted;
-    private boolean inFlight;
-    private int zoomId;
+    private final float slop;
+    private Camera camera;
+    private ZoomTrack track;
+    private ZoomTrack.Band active;
+    private int facing=-1;
+    private float desired=1, gestureStart, startX, startY, span;
+    private boolean multi, moved, dragging, nearMeter, changingExposure;
+    private int focusId, zoomId, evId, ev, initialEv, evLow, evHigh;
+    private float evStep;
+    private boolean zoomPosted, zoomPending, evPosted, evPending;
     private Runnable waitingShutter;
-    private final Runnable shutterDeadline = this::releaseShutter;
-    private String previousId;
-    private int previousFacing = -1;
-    private float lastZoom = 1;
-    private float scaleBase;
-    private float dragStart;
-    private boolean dragging;
-    Runnable lensChooser;
-    private float factor = 1;
-    private float min, max;
-    private boolean zoomable;
-    private final Runnable hold = this::openScale;
+    private final Runnable timeout=this::releaseShutter;
+    private final Runnable applyZoom=this::sendZoom;
+    private final Runnable applyEv=this::sendExposure;
+    private final Runnable hold=this::openScale;
+    private SwitchLens switchLens;
+    private boolean canSwitch=true;
 
     CameraControls(Finder ui) {
-        this.ui = ui;
-        ScaleGestureDetector scale = new ScaleGestureDetector(ui.getContext(),
-                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            @Override public boolean onScale(ScaleGestureDetector detector) {
-                zoom(requestedZoom * detector.getScaleFactor());
-                return true;
-            }
-        });
-        scale.setQuickScaleEnabled(false);
-        GestureDetector tap = new GestureDetector(ui.getContext(),
-                new GestureDetector.SimpleOnGestureListener() {
-            @Override public boolean onDown(MotionEvent e) { return true; }
-            @Override public boolean onSingleTapUp(MotionEvent e) {
-                focus(e.getX(), e.getY());
-                ui.preview.performClick();
-                return true;
-            }
-        });
+        this.ui=ui;
+        slop=ViewConfiguration.get(ui.getContext()).getScaledTouchSlop();
         ui.preview.setContentDescription("촬영 화면");
-        ui.preview.setOnTouchListener((view,e) -> {
-            scale.onTouchEvent(e);
-            tap.onTouchEvent(e);
-            return true;
-        });
+        ui.preview.setOnTouchListener(this::touch);
+        ui.preview.setOnClickListener(v -> focus(v.getWidth()/2f,v.getHeight()/2f));
         ui.currentZoom.setOnTouchListener(this::drag);
-        ui.currentZoom.setOnClickListener(v -> { openScale(); ui.ruler.release(); });
-        ui.exposure.setContentDescription("노출 보정");
-        ui.exposure.setOnSeekBarChangeListener(new Slider() {
-            @Override public void changed(int progress) {
-                if (session == null) return;
-                ui.removeCallbacks(hide);
-                ui.postDelayed(hide,4000);
-                ExposureState state = session.camera.getCameraInfo().getExposureState();
-                int index = progress + state.getExposureCompensationRange().getLower();
-                int request = ++evId;
-                ListenableFuture<Integer> result = session.camera.getCameraControl().setExposureCompensationIndex(index);
-                result.addListener(() -> {
-                    if (request != evId) return;
-                    try { showExposure(state,result.get()); }
-                    catch (Exception e) { showExposure(state,state.getExposureCompensationIndex()); }
-                },ui::post);
-            }
+        ui.currentZoom.setOnClickListener(v -> {
+            if (camera==null) return;
+            // A tap is a peek, never the start of a drag or a new zoom request.
+            ui.ruler.show(canSwitch ? track.low : active.low(),canSwitch ? track.high : active.high(),
+                    desired,ui.accent(),false);
         });
     }
 
@@ -86,243 +52,351 @@ final class CameraControls {
         abstract void changed(int value);
     }
 
-    void bind(CameraSession next) {
-        if (session!=null && zoomable) {
-            previousId = session.lens.id();
-            previousFacing = session.lens.info().getLensFacing();
-            lastZoom = requestedZoom;
+    private boolean touch(View v, MotionEvent e) {
+        if (camera==null) return true;
+        float x=e.getX(), y=e.getY();
+        switch(e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN -> {
+                multi=moved=changingExposure=false;
+                startX=x; startY=y;
+                nearMeter=ui.meter.hit(x,y);
+                initialEv=ev;
+            }
+            case MotionEvent.ACTION_POINTER_DOWN -> {
+                multi=true;
+                moved=false;
+                changingExposure=false;
+                ui.meter.reset();
+                span=distance(e);
+                gestureStart=desired;
+            }
+            case MotionEvent.ACTION_POINTER_UP -> {
+                // A remaining finger must not refocus at the end of a pinch.
+                span=0;
+                if (e.getPointerCount()==2) finishZoom();
+                else if (e.getPointerCount()==3) {
+                    int a=(e.getActionIndex()+1)%3, b=(a+1)%3;
+                    span=(float)Math.hypot(e.getX(a)-e.getX(b),e.getY(a)-e.getY(b));
+                    gestureStart=desired;
+                }
+            }
+            case MotionEvent.ACTION_MOVE -> {
+                if (multi) {
+                    if (e.getPointerCount()==2 && span>0) {
+                        float next=distance(e);
+                        if (next>slop && (moved || Math.abs(next-span)>slop)) {
+                            moved=true;
+                            float target=gestureStart*next/span;
+                            zoom(target,false);
+                            // Reverse immediately at the hardware endpoints.
+                            if (target>=(canSwitch ? track.high : active.high()) || target<=(canSwitch ? track.low : active.low())) {
+                                span=next; gestureStart=desired;
+                            }
+                        }
+                    }
+                } else {
+                    float dy=startY-y, dx=x-startX;
+                    if (Math.hypot(dx,dy)>slop) moved=true;
+                    if (moved && nearMeter && !changingExposure && Math.abs(dy)>Math.abs(dx)) {
+                        changingExposure=true;
+                    }
+                    if (changingExposure) exposure(exposureIndex(initialEv,dy,ui.dp(58),evStep,evLow,evHigh),true);
+                }
+            }
+            case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (changingExposure) ui.meter.rest();
+                else if (!multi && !moved && e.getActionMasked()==MotionEvent.ACTION_UP) focus(x,y);
+                if (multi && e.getActionMasked()==MotionEvent.ACTION_CANCEL) cancelZoom();
+                changingExposure=multi=false;
+            }
         }
-        session = next;
-        waitingShutter = null;
+        return true;
+    }
+
+    private float distance(MotionEvent e) {
+        return (float)Math.hypot(e.getX(1)-e.getX(0),e.getY(1)-e.getY(0));
+    }
+
+    static int exposureIndex(int start,float rise,float pixelsPerStop,float step,int low,int high) {
+        if (step<=0 || !Float.isFinite(step)) return start;
+        return Math.max(low,Math.min(high,start+Math.round(rise/(pixelsPerStop*step))));
+    }
+
+    void detach() {
+        camera=null;
+        dragging=multi=changingExposure=moved=false;
+        waitingShutter=null;
         ui.removeCallbacks(hold);
-        ui.removeCallbacks(shutterDeadline);
-        clearFocus();
-        evId++;
+        ui.removeCallbacks(timeout);
         ui.removeCallbacks(applyZoom);
-        zoomPosted = false;
-        inFlight = false;
+        ui.removeCallbacks(applyEv);
+        ui.meter.reset();
+        focusId++; evId++; zoomId++;
+        zoomPosted=zoomPending=evPosted=evPending=false;
         ui.ruler.setVisibility(GONE);
         ui.currentZoom.setVisibility(GONE);
         ui.zoom.removeAllViews();
         ui.zoomScroll.setVisibility(GONE);
-        if (next == null) { zoomable = false; return; }
-        ZoomState state = next.camera.getCameraInfo().getZoomState().getValue();
-        if (lensChooser != null) {
-            TextView button = ui.label(next.lens.physical() == null && next.lens.factor()==1 ?
-                    "렌즈" : next.lens.title().replace("  ","\n"),12);
-            button.setTextColor(Finder.WHITE);
-            button.setOnClickListener(v -> lensChooser.run());
-            ui.zoom.addView(button,ui.dp(52),ui.dp(48));
-        }
-        zoomable = false;
-        if (state != null && next.lens.physical() == null && state.getMaxZoomRatio()>state.getMinZoomRatio()) {
-            factor = next.lens.factor() > 0 ? next.lens.factor() : 1;
-            min = state.getMinZoomRatio();
-            max = state.getMaxZoomRatio();
-            requestedZoom = state.getZoomRatio();
-            zoomable = true;
-            buttons(min*factor,max*factor);
-        } else if (next.lens.physical()!=null) {
-            TextView auto = ui.label("기본",13);
-            auto.setOnClickListener(v -> defaultLens.run());
-            ui.zoom.addView(auto,ui.dp(52),ui.dp(48));
-        }
-        showZoom(state);
-        if (zoomable && previousFacing==next.lens.info().getLensFacing()
-                && next.lens.id().equals(previousId) && lastZoom!=requestedZoom) {
-            zoom(lastZoom);
-            ui.ruler.setVisibility(GONE);
-        }
-        previousId = null;
     }
 
-    void afterZoom(Runnable shutter) {
-        if (waitingShutter!=null) return;
-        if (zoomPosted) {
-            ui.removeCallbacks(applyZoom);
-            sendZoom();
-        }
-        if (!inFlight) { shutter.run(); return; }
-        // Allow the latest request to settle, but never lock capture behind a stalled HAL.
-        waitingShutter = shutter;
-        ui.postDelayed(shutterDeadline,180);
+    void bind(Camera camera,int side,ZoomTrack track,ZoomTrack.Band band,SwitchLens change,float requested) {
+        this.camera=camera;
+        this.track=track;
+        this.switchLens=change;
+        active=band;
+        if (facing!=side) desired=1;
+        facing=side;
+        desired=active.clamp(requested>0 ? requested : desired);
+        CameraInfo info=camera.getCameraInfo();
+        ExposureState state=info.getExposureState();
+        ev=state.getExposureCompensationIndex();
+        evLow=state.getExposureCompensationRange().getLower();
+        evHigh=state.getExposureCompensationRange().getUpper();
+        evStep=state.isExposureCompensationSupported() ? state.getExposureCompensationStep().floatValue() : 0;
+        configureStops(true);
+        ZoomState current=info.getZoomState().getValue();
+        if (current!=null && active.high()>active.low() && Math.abs(current.getZoomRatio()-active.local(desired))>.0001f)
+            queueZoom();
     }
 
-    private void releaseShutter() {
-        ui.removeCallbacks(shutterDeadline);
-        Runnable next = waitingShutter;
-        waitingShutter = null;
-        if (next!=null) next.run();
-    }
-
-    Runnable defaultLens;
-    static String diagnostic(float value) { return String.format(Locale.US,"%.3f",value); }
-
-    static String format(float value) {
-        return String.format(Locale.US,"%.1f",value).replaceFirst("[.]0$","");
-    }
-
-    void buttons(float low,float high) {
-        for (float stop : CameraSession.stops(low,high)) {
-            TextView button = ui.label(format(stop)+"×",13);
+    void configureStops(boolean switching) {
+        if (camera==null) return;
+        canSwitch=switching;
+        ui.zoom.removeAllViews();
+        List<Float> stops=switching ? track.stops() : CameraSession.stops(active.low(),active.high());
+        ui.ruler.stops=stops;
+        int count=stops.size();
+        int width=Math.min(ui.dp(50),Math.max(ui.dp(40),ui.stage.getWidth()/Math.max(1,count)));
+        for (float stop:stops) {
+            TextView button=ui.label(format(stop)+"×",13);
             button.setTag(stop);
-            button.setContentDescription(format(stop)+"배, 길게 눌러 미세 조절");
+            button.setContentDescription(format(stop)+"배, 좌우로 밀어 미세 조절");
             button.setOnClickListener(v -> {
+                if (camera==null) return;
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                zoom(stop/factor,false);
+                zoom(stop,false);
+                finishZoom();
             });
             button.setOnTouchListener(this::drag);
-            ui.zoom.addView(button,ui.dp(47),ui.dp(46));
+            ui.zoom.addView(button,width,ui.dp(48));
         }
+        ui.zoomScroll.setVisibility(count==0 ? GONE : VISIBLE);
+        paintZoom(desired);
+    }
+
+    static String diagnostic(float value) { return String.format(Locale.US,"%.3f",value); }
+    static String format(float value) {
+        int tenths=Math.round(value*10);
+        return tenths%10==0 ? Integer.toString(tenths/10) : tenths/10+"."+tenths%10;
     }
 
     void showZoom(ZoomState state) {
-        if (session==null || ui.zoom.getChildCount()==0) return;
-        ui.zoomScroll.setVisibility(VISIBLE);
-        if (state!=null && zoomable) paintZoom(state.getZoomRatio()*factor);
+        if (camera==null || state==null || zoomPosted || zoomPending || dragging || multi) return;
+        if (active.high()>active.low()) {
+            desired=active.clamp(state.getZoomRatio()*active.factor());
+            paintZoom(desired);
+        }
     }
 
-    void paintZoom(float current) {
-        String value = format(current);
-        boolean atStop = false;
-        for (int i=0; i<ui.zoom.getChildCount(); i++) {
-            TextView button = (TextView)ui.zoom.getChildAt(i);
-            if (!(button.getTag() instanceof Float stop)) continue;
-            boolean active = format(stop).equals(value);
-            atStop |= active;
-            if (active==button.isSelected() && button.getBackground()!=null) continue;
-            button.setSelected(active);
-            button.setTextColor(active ? 0xff121418 : Finder.WHITE);
-            button.setBackground(ui.round(active ? Finder.WHITE : 0,24));
+    private void paintZoom(float current) {
+        String value=format(current);
+        boolean atStop=false;
+        for (int i=0;i<ui.zoom.getChildCount();i++) {
+            TextView button=(TextView)ui.zoom.getChildAt(i);
+            boolean selected=format((float)button.getTag()).equals(value);
+            atStop|=selected;
+            if (selected==button.isSelected() && button.getBackground()!=null) continue;
+            button.setSelected(selected);
+            button.setTextColor(selected ? ui.accent() : Finder.WHITE);
+            button.setBackground(ui.round(selected ? 0xff202222 : 0,24));
         }
         ui.currentZoom.setText(value+"×");
-        ui.currentZoom.setVisibility(atStop ? GONE : VISIBLE);
+        ui.currentZoom.setVisibility(atStop || ui.zoom.getChildCount()==0 || dragging ? GONE : VISIBLE);
     }
 
     private void openScale() {
-        if (session==null || !zoomable) return;
-        dragging = true;
+        if (camera==null) return;
+        dragging=true;
         ui.zoom.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-        ui.ruler.show(min*factor,max*factor,requestedZoom*factor);
-        ui.ruler.hold();
+        zoom(desired,true);
     }
 
-    static float slide(float initial, float travel, float low, float high) {
+    static float slide(float initial,float travel,float low,float high) {
         return Math.max(low,Math.min(high,(float)(initial*Math.pow(2,travel))));
     }
 
-    private boolean drag(View v, MotionEvent event) {
-        switch (event.getActionMasked()) {
+    private boolean drag(View v,MotionEvent e) {
+        if (camera==null) return true;
+        switch(e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN -> {
                 v.getParent().requestDisallowInterceptTouchEvent(true);
-                dragging = false;
+                dragging=false;
                 ui.removeCallbacks(hold);
-                ui.postDelayed(hold,340);
-                dragStart = event.getRawX();
-                scaleBase = requestedZoom;
+                ui.postDelayed(hold,320);
+                startX=e.getRawX();
+                gestureStart=desired;
             }
             case MotionEvent.ACTION_MOVE -> {
-                float dx = event.getRawX()-dragStart;
-                if (!dragging && Math.abs(dx)>ui.dp(5)) {
+                float dx=e.getRawX()-startX;
+                if (!dragging && Math.abs(dx)>slop) {
                     ui.removeCallbacks(hold);
-                    dragging = true;
+                    dragging=true;
                 }
                 if (dragging) {
-                    zoom(slide(scaleBase,dx/ui.dp(122),min,max));
-                    ui.ruler.hold();
+                    float min=canSwitch ? track.low : active.low();
+                    float max=canSwitch ? track.high : active.high();
+                    float target=slide(gestureStart,dx/ui.dp(112),min,max);
+                    zoom(target,true);
+                    if (target==min || target==max) {
+                        startX=e.getRawX(); gestureStart=target;
+                    }
                 }
             }
             case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 ui.removeCallbacks(hold);
-                if (!dragging && event.getActionMasked()==MotionEvent.ACTION_UP) v.performClick();
+                boolean wasDrag=dragging;
+                dragging=false;
+                if (e.getActionMasked()==MotionEvent.ACTION_CANCEL) cancelZoom();
+                else if (wasDrag) finishZoom();
+                else v.performClick();
                 ui.ruler.release();
             }
         }
         return true;
     }
 
-    private void zoom(float ratio) { zoom(ratio,true); }
+    private void zoom(float field,boolean ruler) {
+        float bounded=Math.max(track.low,Math.min(track.high,field));
+        desired=canSwitch ? track.resolve(bounded).clamp(bounded) : active.clamp(bounded);
+        paintZoom(active.clamp(desired));
+        if (ruler) {
+            ui.ruler.show(canSwitch ? track.low : active.low(),canSwitch ? track.high : active.high(),desired,ui.accent(),active.clamp(desired)!=desired);
+            ui.ruler.hold();
+        } else ui.ruler.setVisibility(GONE);
+        if (active.high()>active.low()) queueZoom();
+    }
 
-    private void zoom(float ratio,boolean fine) {
-        if (session == null || !zoomable) return;
-        requestedZoom = Math.max(min,Math.min(max,ratio));
-        if (fine) ui.ruler.show(min*factor,max*factor,requestedZoom*factor);
-        else ui.ruler.setVisibility(GONE);
-        if (!zoomPosted) {
-            zoomPosted = true;
-            ui.postOnAnimation(applyZoom);
+    private void finishZoom() {
+        if (camera==null) return;
+        ZoomTrack.Band target=track.resolve(desired);
+        if (canSwitch && target!=active) {
+            if (switchLens.change(target.lens(),desired)) return;
+            cancelZoom();
         }
+        paintZoom(desired);
+    }
+
+    private void cancelZoom() {
+        desired=active.clamp(desired);
+        paintZoom(desired);
+    }
+
+    private void queueZoom() {
+        if (zoomPosted) return;
+        zoomPosted=true;
+        ui.postOnAnimation(applyZoom);
     }
 
     private void sendZoom() {
-        zoomPosted = false;
-        CameraSession active = session;
-        if (active == null) return;
-        int request = ++zoomId;
-        float target = requestedZoom;
-        inFlight = true;
-        ListenableFuture<Void> result = active.camera.getCameraControl().setZoomRatio(target);
+        zoomPosted=false;
+        if (camera==null) return;
+        int id=++zoomId;
+        zoomPending=true;
+        ListenableFuture<Void> result=camera.getCameraControl().setZoomRatio(active.local(desired));
         result.addListener(() -> {
-            // CameraX cancels older futures when a newer ratio is sent.
-            if (session!=active || request!=zoomId || zoomPosted) return;
-            inFlight = false;
+            if (camera==null || id!=zoomId || zoomPosted) return;
+            zoomPending=false;
             try { result.get(); }
             catch (Exception e) {
-                ZoomState state = active.camera.getCameraInfo().getZoomState().getValue();
-                if (state != null) requestedZoom = state.getZoomRatio();
-                showZoom(state);
-                ui.removeCallbacks(shutterDeadline);
-                waitingShutter = null;
-                Toast.makeText(ui.getContext(),"배율을 적용할 수 없습니다",Toast.LENGTH_SHORT).show();
+                ZoomState state=camera.getCameraInfo().getZoomState().getValue();
+                if (state!=null) desired=active.clamp(state.getZoomRatio()*active.factor());
+                paintZoom(desired);
+                failed("배율을 적용할 수 없습니다");
                 return;
             }
-            releaseShutter();
+            settle();
         },ui::post);
     }
 
-    private void clearFocus() {
-        focusId++;
-        ui.removeCallbacks(hide);
-        ui.overlay.x = -1;
-        ui.overlay.invalidate();
-        ui.ev.setVisibility(GONE);
+    private void exposure(int index,boolean dragging) {
+        ui.meter.value(index,evLow,evHigh,evStep,dragging);
+        if (ev==index) return;
+        ev=index;
+        if (evPosted) return;
+        evPosted=true;
+        ui.postOnAnimation(applyEv);
     }
 
-    private void focus(float x, float y) {
-        if (session == null) return;
-        clearFocus();
-        CameraInfo info = session.camera.getCameraInfo();
-        ExposureState exposure = info.getExposureState();
-        if (exposure.isExposureCompensationSupported() && ui.counter.getVisibility() != VISIBLE) {
-            ui.exposure.setMax(exposure.getExposureCompensationRange().getUpper()
-                    - exposure.getExposureCompensationRange().getLower());
-            showExposure(exposure,exposure.getExposureCompensationIndex());
-            ui.ev.setVisibility(VISIBLE);
-        }
-        ui.postDelayed(hide,4000);
-        MeteringPoint point = ui.preview.getMeteringPointFactory().createPoint(x,y);
-        FocusMeteringAction action = new FocusMeteringAction.Builder(point)
-                .setAutoCancelDuration(3,TimeUnit.SECONDS).build();
-        if (!info.isFocusMeteringSupported(action)) return;
-        boolean hasAF = info.isFocusMeteringSupported(new FocusMeteringAction.Builder(point,
-                FocusMeteringAction.FLAG_AF).build());
-        ui.overlay.x = x;
-        ui.overlay.y = y;
-        ui.overlay.focusColor = Finder.WHITE;
-        ui.overlay.invalidate();
-        int request = focusId;
-        ListenableFuture<FocusMeteringResult> result = session.camera.getCameraControl().startFocusAndMetering(action);
+    private void sendExposure() {
+        evPosted=false;
+        if (camera==null) return;
+        int id=++evId;
+        evPending=true;
+        ListenableFuture<Integer> result=camera.getCameraControl().setExposureCompensationIndex(ev);
         result.addListener(() -> {
-            if (request != focusId) return;
-            try {
-                if (hasAF) ui.overlay.focusColor = result.get().isFocusSuccessful() ? Finder.GOLD : 0xffff826b;
-            } catch (Exception e) { ui.overlay.x = -1; }
-            ui.overlay.invalidate();
+            if (camera==null || id!=evId || evPosted) return;
+            evPending=false;
+            try { ev=result.get(); }
+            catch (Exception e) {
+                ev=camera.getCameraInfo().getExposureState().getExposureCompensationIndex();
+                failed("노출 보정을 적용할 수 없습니다");
+            }
+            ui.meter.value(ev,evLow,evHigh,evStep,false);
+            settle();
         },ui::post);
     }
 
-    private void showExposure(ExposureState state,int index) {
-        ui.exposure.setProgress(index - state.getExposureCompensationRange().getLower());
-        ui.bias.setText(String.format(Locale.US,"EV %+.1f",index*state.getExposureCompensationStep().floatValue()));
+    private void failed(String message) {
+        waitingShutter=null;
+        ui.removeCallbacks(timeout);
+        Toast.makeText(ui.getContext(),message,Toast.LENGTH_SHORT).show();
+    }
+
+    void afterControls(Runnable shutter) {
+        if (waitingShutter!=null) return;
+        if (zoomPosted) { ui.removeCallbacks(applyZoom); sendZoom(); }
+        if (evPosted) { ui.removeCallbacks(applyEv); sendExposure(); }
+        waitingShutter=shutter;
+        ui.postDelayed(timeout,240);
+        settle();
+    }
+
+    private void settle() {
+        if (!zoomPending && !zoomPosted && !evPosted && !evPending) releaseShutter();
+    }
+
+    private void releaseShutter() {
+        ui.removeCallbacks(timeout);
+        Runnable next=waitingShutter;
+        waitingShutter=null;
+        if (next!=null) next.run();
+    }
+
+    private void focus(float x,float y) {
+        if (camera==null) return;
+        int request=++focusId;
+        CameraInfo info=camera.getCameraInfo();
+        MeteringPoint point=ui.preview.getMeteringPointFactory().createPoint(x,y);
+        FocusMeteringAction action=new FocusMeteringAction.Builder(point)
+                .setAutoCancelDuration(3,TimeUnit.SECONDS).build();
+        boolean meters=info.isFocusMeteringSupported(action);
+        boolean adjustable=evStep>0 && evHigh>evLow;
+        if (!meters && !adjustable) return;
+        int bottom=ui.zoomScroll.getVisibility()==VISIBLE ? ui.stage.getHeight()-ui.zoomScroll.getTop() : 0;
+        if (ui.currentZoom.getVisibility()==VISIBLE) bottom+=ui.dp(30);
+        if (ui.tray.getVisibility()==VISIBLE) bottom=Math.max(bottom,ui.stage.getBottom()-ui.tray.getTop());
+        ui.meter.show(x,y,adjustable,bottom,ui.overImage ? ui.dp(52) : 0);
+        if (adjustable) exposure(0,false);
+        if (!meters) return;
+        boolean hasAF=info.isFocusMeteringSupported(new FocusMeteringAction.Builder(point,
+                FocusMeteringAction.FLAG_AF).build());
+        ListenableFuture<FocusMeteringResult> result=camera.getCameraControl().startFocusAndMetering(action);
+        result.addListener(() -> {
+            if (request!=focusId) return;
+            try {
+                FocusMeteringResult state=result.get();
+                if (hasAF) ui.meter.result(state.isFocusSuccessful());
+            } catch (Exception e) { ui.meter.result(false); }
+        },ui::post);
     }
 }

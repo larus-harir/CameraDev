@@ -29,11 +29,15 @@ import static androidx.camera.core.ImageCapture.*;
 import static dev.kcw.camera.Finder.*;
 
 public final class CameraActivity extends ComponentActivity {
+    private static final ExecutorService THUMBNAILS = Executors.newSingleThreadExecutor();
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final String[] RATIOS = {"3:4","9:16","1:1"};
     private static final float[] ASPECTS = {4f/3,16f/9,1};
     private Finder ui;
     private CameraControls controls;
+    private final Set<String> unavailable = new HashSet<>();
+    private float nextField;
+    private boolean zoomLocked;
     private SharedPreferences prefs;
     private Executor main;
     private ProcessCameraProvider provider;
@@ -94,7 +98,7 @@ public final class CameraActivity extends ComponentActivity {
         });
         setContentView(ui);
         controls = new CameraControls(ui);
-        controls.defaultLens = () -> { if (free()) { lensIndex=0; schedule(); } };
+
         ui.preview.getPreviewStreamState().observe(this,stream -> {
             if (opened && stream==PreviewView.StreamState.STREAMING) activate();
         });
@@ -102,26 +106,14 @@ public final class CameraActivity extends ComponentActivity {
         ui.flash.setOnClickListener(v -> flash());
         ui.flip.setOnClickListener(v -> {
             if (!free()) return;
+            ui.coverLensChange();
             facing = opposite();
             lensIndex = 0;
             schedule();
         });
-        ui.ratio.setOnClickListener(v -> {
-            if (!free()) return;
-            if (movie) videoRatio = (videoRatio+1)%RATIOS.length;
-            else ratio = (ratio+1)%RATIOS.length;
-            prefs.edit().putInt("ratio",ratio).apply();
-            layoutMode();
-        });
         ui.digital.setOnClickListener(v -> switchStyle(false));
         ui.film.setOnClickListener(v -> switchStyle(true));
-        ui.frame.setOnClickListener(v -> {
-            if (!free()) { ui.frame.setChecked(frame); return; }
-            frame = ui.frame.isChecked();
-            applyColor();
-        });
-        ui.photo.setOnClickListener(v -> mode(false));
-        ui.movie.setOnClickListener(v -> mode(true));
+        ui.format.setOnClickListener(v -> mode(!movie));
         ui.more.setOnClickListener(v -> { if (free()) settings(); });
         ui.recent.setOnClickListener(v -> openRecent());
         ui.filter.setOnClickListener(v -> {
@@ -210,7 +202,7 @@ public final class CameraActivity extends ComponentActivity {
         opened = false;
         torch = false;
         ready = false;
-        controls.bind(null);
+        controls.detach();
         if (session != null) {
             CameraInfo info = session.camera.getCameraInfo();
             info.getCameraState().removeObservers(this);
@@ -257,16 +249,19 @@ public final class CameraActivity extends ComponentActivity {
         }
         if (ui.preview.getViewPort() == null) return;
         disconnect();
-        status("카메라 준비 중",null);
+        status(ui.cover.getVisibility()==VISIBLE ? null : "카메라 준비 중",null);
         int token = generation;
         try {
             List<CameraSession.Lens> list = lenses();
             if (list.isEmpty()) {
+                ui.coverLensChange();
                 facing = opposite();
                 list = lenses();
             }
             if (list.isEmpty()) { problem(); return; }
-            if (lensIndex >= list.size()) lensIndex = 0;
+            ZoomTrack track=ZoomTrack.from(list,unavailable);
+            ZoomTrack.Band band=track.band(lensIndex);
+            lensIndex=band.lens();
             CameraSession.Lens lens = list.get(lensIndex);
             // Still preview goes straight to the TextureView. Video needs a shared
             // processor because the encoder cannot see the display's layer paint.
@@ -283,9 +278,16 @@ public final class CameraActivity extends ComponentActivity {
             showFlash();
             ui.flip.setVisibility(CameraSession.cameras(provider,opposite()).isEmpty() ? INVISIBLE : VISIBLE);
             ui.filter.setVisibility(noEffect ? INVISIBLE : VISIBLE);
-            List<CameraSession.Lens> choices = list;
-            controls.lensChooser = choices.size()>1 ? () -> chooseLens(choices) : null;
-            controls.bind(session);
+            controls.bind(session.camera,facing,track,band,(index,field) -> {
+                if (!free()) return false;
+                ui.coverLensChange();
+                lensIndex=index;
+                nextField=field;
+                schedule();
+                return true;
+            },nextField);
+            nextField=0;
+            zoomLocked=false;
             CameraInfo info = session.camera.getCameraInfo();
             info.getZoomState().observe(this,controls::showZoom);
             info.getCameraState().observe(this,state -> {
@@ -325,11 +327,13 @@ public final class CameraActivity extends ComponentActivity {
         opened = true;
         if (ui.preview.getPreviewStreamState().getValue()!=PreviewView.StreamState.STREAMING) return;
         ready = true;
+        ui.reveal();
         status(null,null);
     }
 
     private void problem() {
         disconnect();
+        ui.reveal();
         status("카메라를 열 수 없습니다\n눌러서 다시 시도",v -> schedule());
     }
 
@@ -337,7 +341,10 @@ public final class CameraActivity extends ComponentActivity {
         if (!resumed) return;
         if (recording != null) stopVideo();
         if (lensIndex != 0) {
+            List<CameraSession.Lens> current=lenses();
+            if (lensIndex<current.size()) unavailable.add(current.get(lensIndex).key());
             lensIndex = 0;
+            nextField=1;
             message("선택한 센서에 연결할 수 없어 기본 카메라로 돌아갑니다");
         } else if (high && !movie && !rendering) {
             high = false;
@@ -368,7 +375,7 @@ public final class CameraActivity extends ComponentActivity {
 
     private void update() {
         boolean active = free();
-        for (View v : new View[]{ui.ratio,ui.more,ui.flip,ui.flash,ui.filter,ui.photo,ui.movie,ui.recent,ui.digital,ui.film,ui.frame,ui.strength}) {
+        for (View v : new View[]{ui.more,ui.flip,ui.flash,ui.filter,ui.format,ui.recent,ui.digital,ui.film,ui.strength}) {
             v.setEnabled(active);
             v.setAlpha(active ? 1f : .38f);
         }
@@ -379,6 +386,10 @@ public final class CameraActivity extends ComponentActivity {
         boolean canShoot = (active && pending < 3 && !(movie && processingVideo)) || countdown || (recording != null && !stopping);
         ui.shutter.setEnabled(canShoot);
         ui.shutter.setAlpha(canShoot ? 1f : .45f);
+        if (zoomLocked!=(recording!=null)) {
+            zoomLocked=recording!=null;
+            controls.configureStops(!zoomLocked);
+        }
         ui.setMode(movie,recording != null);
         if (countdown) ui.shutter.setContentDescription("타이머 취소");
         ui.recent.setAlpha(pending > 0 ? .55f : 1f);
@@ -394,8 +405,6 @@ public final class CameraActivity extends ComponentActivity {
 
     private void layoutMode() {
         panel(false);
-        ui.ratio.setText(RATIOS[movie ? videoRatio : ratio]);
-        ui.ratio.setContentDescription("화면 비율 " + ui.ratio.getText());
         ui.aspect(ASPECTS[movie ? videoRatio : ratio]);
         ui.setMode(movie,false);
         schedule();
@@ -414,8 +423,8 @@ public final class CameraActivity extends ComponentActivity {
         ui.ruler.setVisibility(GONE);
         if (open) ui.sampleScroll.post(() -> {
             if (ui.tray.getVisibility()!=VISIBLE) return;
-            try { ui.swatches(effect==null ? ui.preview.getBitmap() : null); }
-            catch (RuntimeException | OutOfMemoryError ignored) { ui.swatches(null); }
+            try { ui.swatches(effect==null ? ui.preview.getBitmap() : null,THUMBNAILS); }
+            catch (RuntimeException | OutOfMemoryError ignored) { ui.swatches(null,THUMBNAILS); }
             View selected = ui.samples.findViewWithTag(look);
             if (selected != null) ui.sampleScroll.smoothScrollTo(
                     selected.getLeft() + (selected.getWidth()-ui.sampleScroll.getWidth())/2,0);
@@ -428,29 +437,15 @@ public final class CameraActivity extends ComponentActivity {
         return list;
     }
 
-    private void chooseLens(List<CameraSession.Lens> list) {
-        if (!free()) return;
-        String[] names = new String[list.size()];
-        for (int i=0; i<names.length; i++) names[i] = i==0 ? "기본 카메라" : list.get(i).title();
-        new AlertDialog.Builder(this).setTitle("렌즈").setSingleChoiceItems(names,lensIndex,(d,i) -> {
-            d.dismiss();
-            if (i==lensIndex || !free()) return;
-            lensIndex = i;
-            schedule();
-        }).show();
-    }
-
     private void readStyle() {
-        Look fallback = film ? Look.LIGHTROOM : Look.CRISP;
-        try { look = Look.valueOf(prefs.getString("look."+film,fallback.name())); }
-        catch (IllegalArgumentException invalid) { look = fallback; }
+        look = Look.restore(prefs.getString("look."+film,null),film);
         strength = prefs.getInt("strength."+film,100);
         frame = prefs.getBoolean("frame."+film,false);
     }
 
     private void switchStyle(boolean next) {
         if (!free() || noEffect) return;
-        if (film==next) { panel(ui.tray.getVisibility()!=VISIBLE); return; }
+        if (film==next) return;
         ui.stocks.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         film = next;
         readStyle();
@@ -465,16 +460,15 @@ public final class CameraActivity extends ComponentActivity {
     private void applyColor() {
         ui.filmMode = film;
         ui.showLook(look,strength);
-        ui.frame.setVisibility(movie ? GONE : VISIBLE);
-        ui.frame.setChecked(frame);
+
         ui.overlay.recipe = movie ? null : snapshot();
         ui.positionZoom();
         if (session!=null && (movie || session.photo!=null)) showFlash();
         getWindow().setStatusBarColor(ui.body());
         getWindow().setNavigationBarColor(ui.body());
         WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(),ui);
-        bars.setAppearanceLightStatusBars(!film);
-        bars.setAppearanceLightNavigationBars(!film);
+        bars.setAppearanceLightStatusBars(false);
+        bars.setAppearanceLightNavigationBars(false);
         ui.overlay.invalidate();
         ui.shutter.invalidate();
         prefs.edit().putBoolean("film",film).putString("look."+film,look.name())
@@ -582,9 +576,18 @@ public final class CameraActivity extends ComponentActivity {
             sheet.action("저장 재시도  ·  "+retry.length+"개",() -> {
                 if (free()) for (File file : retry) save(file,null,false);
             });
+        int initialRatio=movie ? videoRatio : ratio;
+        sheet.options("화면 비율",RATIOS,initialRatio,index -> {
+            if (movie) videoRatio=index;
+            else {
+                ratio=index;
+                prefs.edit().putInt("ratio",index).apply();
+            }
+        });
         sheet.action("촬영 정보  ›",this::diagnostics);
         sheet.setOnDismissListener(d -> {
-            if (resumed && (high!=initialHigh || (movie && original!=initialOriginal))) schedule();
+            if (initialRatio!=(movie ? videoRatio : ratio)) layoutMode();
+            else if (resumed && (high!=initialHigh || (movie && original!=initialOriginal))) schedule();
         });
         sheet.show();
     }
@@ -597,12 +600,14 @@ public final class CameraActivity extends ComponentActivity {
                 .append("\n\n현재 방향의 카메라와 센서");
         for (CameraSession.Lens lens : lenses()) {
             report.append("\n").append(lens.description());
+            if (lens.factor()>0) report.append(" · ≈").append(CameraControls.diagnostic(lens.factor())).append("×");
+            if (unavailable.contains(lens.key())) report.append(" · 연결 실패");
             ZoomState zoom = lens.info().getZoomState().getValue();
             if (zoom!=null && lens.physical()==null)
                 report.append("  ").append(CameraControls.diagnostic(zoom.getMinZoomRatio())).append("–")
                         .append(CameraControls.diagnostic(zoom.getMaxZoomRatio())).append("×");
         }
-        report.append("\n\n센서 목록은 기기 공개값이며 실제 연결은 촬영 조합에 따라 달라집니다. 배율만으로 광학 전환을 판단할 수 없습니다.");
+        report.append("\n\n센서 목록은 기기 공개값이며 실제 연결은 촬영 조합에 따라 달라집니다. 배율만으로 광학 전환을 판단할 수 없습니다.\n\n카메라와 필름 이름은 색 표현의 참고 대상입니다. 모든 스타일은 제조사 제휴 없이 무제가 독자적으로 만들었습니다.");
         new AlertDialog.Builder(this).setTitle("카메라 연결 정보").setMessage(report)
                 .setNeutralButton("정보 복사",(dialog,index) -> getSystemService(ClipboardManager.class)
                         .setPrimaryClip(ClipData.newPlainText("무제",report.toString())))
@@ -629,7 +634,7 @@ public final class CameraActivity extends ComponentActivity {
         } else {
             int token = generation;
             boolean video = movie;
-            controls.afterZoom(() -> { if (generation==token && video==movie) shoot(); });
+            controls.afterControls(() -> { if (generation==token && video==movie) shoot(); });
         }
     }
 
@@ -637,7 +642,7 @@ public final class CameraActivity extends ComponentActivity {
         if (!countdown) return;
         if (seconds == 0) {
             cancelTimer();
-            if (free()) shoot();
+            if (free()) controls.afterControls(this::shoot);
         } else {
             ui.counter.setText(String.valueOf(seconds--));
             ui.counter.setVisibility(VISIBLE);
@@ -655,6 +660,7 @@ public final class CameraActivity extends ComponentActivity {
 
     private void shoot() {
         if (!free() || pending>=3 || !allowed()) return;
+        ui.meter.reset();
         applyRotation();
         File file = PhotoFiles.target(this,movie);
         if (movie) { startVideo(file); return; }

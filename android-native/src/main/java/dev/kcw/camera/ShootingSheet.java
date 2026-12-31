@@ -28,7 +28,7 @@ final class ShootingSheet extends Dialog {
         setCanceledOnTouchOutside(true);
         window.setLayout(Math.min(ui.getWidth(),ui.dp(460)),WRAP_CONTENT);
         colors = new ColorStateList(new int[][]{{android.R.attr.state_checked},{}},
-                new int[]{ui.accent(),ui.filmMode ? 0xffa4a09e : 0xff8b9297});
+                new int[]{ui.accent(),0xff909391});
         LinearLayout header = new LinearLayout(getContext());
         TextView name = ui.label("촬영 설정",19);
         name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -49,23 +49,31 @@ final class ShootingSheet extends Dialog {
         row.setMinHeight(ui.dp(49));
         row.setThumbTintList(colors);
         row.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked},{}},
-                new int[]{(ui.accent() & 0xffffff) | 0x66000000,ui.filmMode ? 0x49ffffff : 0x39000000}));
+                new int[]{(ui.accent() & 0xffffff) | 0x66000000,0x49ffffff}));
         row.setChecked(checked);
         list.addView(row,MATCH_PARENT,WRAP_CONTENT);
         return row;
     }
 
     void timer(int value, IntConsumer select) {
+        int[] seconds={0,3,5,10};
+        int index=0;
+        for(int i=0;i<seconds.length;i++) if (seconds[i]==value) index=i;
+        options("타이머",new String[]{"끔","3초","5초","10초"},index,i -> select.accept(seconds[i]));
+    }
+
+    void options(String title,String[] labels,int value,IntConsumer select) {
         RadioGroup line = new RadioGroup(getContext());
         line.setOrientation(LinearLayout.HORIZONTAL);
-        TextView name = ui.label("타이머",15);
+        TextView name = ui.label(title,15);
         name.setTextColor(ui.ink());
         name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        line.addView(name,ui.dp(62),MATCH_PARENT);
-        for (int seconds : new int[]{0,3,5,10}) {
+        line.addView(name,ui.dp(78),MATCH_PARENT);
+        for (int i=0;i<labels.length;i++) {
+            int index=i;
             RadioButton option = new RadioButton(getContext());
             option.setId(View.generateViewId());
-            option.setText(seconds==0 ? "끔" : seconds+"초");
+            option.setText(labels[i]);
             option.setTextSize(14);
             option.setGravity(Gravity.CENTER);
             option.setButtonDrawable(null);
@@ -73,11 +81,11 @@ final class ShootingSheet extends Dialog {
             option.setOnCheckedChangeListener((button,checked) -> {
                 button.setTextColor(checked ? ui.body() : ui.ink());
                 button.setBackground(checked ? ui.round(ui.accent(),12) : null);
-                if (checked) select.accept(seconds);
+                if (checked) select.accept(index);
             });
             option.setTextColor(ui.ink());
             line.addView(option,new RadioGroup.LayoutParams(0,MATCH_PARENT,1));
-            if (seconds==value) line.check(option.getId());
+            if (i==value) line.check(option.getId());
         }
         list.addView(line,MATCH_PARENT,ui.dp(48));
     }

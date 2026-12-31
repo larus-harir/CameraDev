@@ -43,7 +43,7 @@ public class PolicyTest {
     }
 
     @Test public void monochromeHasEqualChannels() {
-        float[] noir = Look.NOIR.matrix(100);
+        float[] noir = Look.HP5.matrix(100);
         for (int k = 0; k < 5; k++) {
             assertEquals(noir[k],noir[5+k],0);
             assertEquals(noir[k],noir[10+k],0);
@@ -65,13 +65,37 @@ public class PolicyTest {
     }
 
     @Test public void savedKeysStillSelectTheirCameraFamily() {
-        for (String key : new String[]{"CRISP","PORTRAIT","VIVID","SNAP"})
-            assertFalse(Look.valueOf(key).film());
-        for (String key : new String[]{"LIGHTROOM","BLUE","AMBER","NOIR","GREEN","ROSE"})
-            assertTrue(Look.valueOf(key).film());
-        assertEquals(11,Look.values().length);
-        assertEquals(0,Look.CRISP.grain,0);
-        assertEquals(14,Look.AMBER.grain,0);
-        assertEquals(25,Look.NOIR.grain,0);
+        String[] old={"CRISP","PORTRAIT","VIVID","SNAP","LIGHTROOM","AMBER","GREEN","BLUE","ROSE","NOIR"};
+        Look[] updated={Look.SONY,Look.CANON,Look.NIKON,Look.SONY,Look.ULTRA,Look.GOLD,Look.FUJI,Look.VISION,Look.PORTRA,Look.HP5};
+        for (int i=0;i<old.length;i++) assertSame(updated[i],Look.restore(old[i],i>=4));
+        for (Look style:Look.values()) assertSame(style,Look.restore(style.name(),style.film()));
+        assertSame(Look.CLEAN,Look.restore("CLEAN",true));
+        assertEquals(10,Look.values().length);
+    }
+
+    @Test public void bandsPreferLogicalZoomAndRespectGaps() {
+        ZoomTrack track=new ZoomTrack(1,5);
+        track.add(1,.57f,1,1,true);
+        track.add(2,3,1,1,true);
+        track.add(3,6,1,2,false);
+        assertEquals(1,track.resolve(.63f).lens());
+        assertEquals(.57f,track.resolve(.66f).clamp(.66f),0);
+        assertEquals(0,track.resolve(.94f).lens());
+        assertEquals(0,track.resolve(3).lens());
+        assertEquals(3,track.resolve(9).lens());
+        assertEquals(1.5f,track.resolve(9).local(9),0);
+        assertEquals(12,track.high,0);
+        assertEquals(5,track.stops().size());
+        assertTrue(track.stops().contains(.57f));
+        assertTrue(track.stops().contains(6f));
+        ZoomTrack separate=new ZoomTrack(1,8);
+        separate.add(1,3,1,6,false);
+        assertEquals(0,separate.resolve(2.8f).lens());
+        assertEquals(1,separate.resolve(3).lens());
+        assertEquals(2,separate.resolve(6).local(6),0);
+        assertEquals(18,separate.high,0);
+        assertEquals(1,java.util.Collections.frequency(separate.stops(),3f));
+        assertEquals(3,CameraControls.exposureIndex(0,58,58,1f/3,-6,6));
+        assertEquals(-4,CameraControls.exposureIndex(0,-400,58,.5f,-4,4));
     }
 }

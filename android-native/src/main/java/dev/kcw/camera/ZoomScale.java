@@ -9,6 +9,9 @@ import android.view.View;
 final class ZoomScale extends View {
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private float low, high, ratio;
+    java.util.List<Float> stops=java.util.Collections.emptyList();
+    private int accent;
+    private boolean pending;
     private final Runnable hide = () -> setVisibility(GONE);
 
     ZoomScale(Context context) {
@@ -18,7 +21,9 @@ final class ZoomScale extends View {
         setVisibility(GONE);
     }
 
-    void show(float min,float max,float value) {
+    void show(float min,float max,float value,int accent,boolean pending) {
+        this.accent=accent;
+        this.pending=pending;
         low = min;
         high = max;
         ratio = value;
@@ -37,8 +42,8 @@ final class ZoomScale extends View {
         float d = getResources().getDisplayMetrics().density;
         float middle = getWidth()/2f;
         pen.setTextSize(16*d);
-        pen.setColor(Finder.GOLD);
-        canvas.drawText(CameraControls.format(ratio)+"×",middle,21*d,pen);
+        pen.setColor(accent);
+        canvas.drawText((pending ? "→ " : "")+CameraControls.format(ratio)+"×",middle,21*d,pen);
         pen.setTextSize(10*d);
         pen.setStrokeWidth(d);
         for (int i=0;i<=40;i++) {
@@ -47,7 +52,7 @@ final class ZoomScale extends View {
             canvas.drawLine(x,34*d,x,(i%10==0 ? 45 : 39)*d,pen);
         }
         float last = -100*d;
-        for (float stop : CameraSession.stops(low,high)) {
+        for (float stop : stops) {
             float at = position(stop,d);
             if (at-last<32*d || getWidth()-d*18-at<32*d) continue;
             canvas.drawText(CameraControls.format(stop),at,58*d,pen);
@@ -56,7 +61,7 @@ final class ZoomScale extends View {
         canvas.drawText(CameraControls.format(high),position(high,d),58*d,pen);
         float x = position(ratio,d);
         pen.setStrokeWidth(3*d);
-        pen.setColor(Finder.GOLD);
+        pen.setColor(accent);
         canvas.drawLine(x,29*d,x,46*d,pen);
     }
 

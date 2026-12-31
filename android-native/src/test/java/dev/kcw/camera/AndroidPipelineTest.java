@@ -37,19 +37,19 @@ public class AndroidPipelineTest {
         tags.saveAttributes();
         byte[] before = Files.readAllBytes(file.toPath());
         assertSame(file,PhotoFiles.render(file,new Recipe(Look.CLEAN,100,false,false,0,1)));
-        File edited = PhotoFiles.render(file,new Recipe(Look.NOIR,100,true,false,0,1));
+        File edited = PhotoFiles.render(file,new Recipe(Look.HP5,100,true,false,0,1));
         assertArrayEquals(before,Files.readAllBytes(file.toPath()));
         Bitmap photo = BitmapFactory.decodeFile(edited.getPath());
         assertEquals(4032,photo.getWidth());
         assertEquals(3024,photo.getHeight());
         for (int y : new int[]{0,63,64,3023}) {
             int pixel = photo.getPixel(15,y);
-            assertTrue(Color.red(pixel)>60 && Color.red(pixel)<135);
+            assertTrue(Color.red(pixel)>80 && Color.red(pixel)<155);
             assertEquals(Color.blue(pixel),Color.red(pixel),2);
         }
         int sum = 0;
         for (int y=1500;y<1516;y++) for(int x=2000;x<2016;x++) sum+=Color.red(photo.getPixel(x,y));
-        assertEquals(104,sum/256f,4);
+        assertEquals(126,sum/256f,5);
         assertEquals(90,new ExifInterface(edited).getRotationDegrees());
         assertEquals("sample",new ExifInterface(edited).getAttribute(ExifInterface.TAG_MODEL));
     }
@@ -72,7 +72,7 @@ public class AndroidPipelineTest {
         }
         Bitmap gray = original.copy(Bitmap.Config.ARGB_8888,true);
         gray.eraseColor(Color.GRAY);
-        new Recipe(Look.NOIR,100,true,false,0,1).apply(gray,null);
+        new Recipe(Look.HP5,100,true,false,0,1).apply(gray,null);
         int min=255,max=0;
         for(int x=100;x<150;x++) {
             int luma=Color.red(gray.getPixel(x,60));
@@ -80,7 +80,16 @@ public class AndroidPipelineTest {
             max=Math.max(max,luma);
         }
         assertTrue(max-min>12);
-        assertTrue(Color.red(gray.getPixel(0,0))<min);
+        int delta=0;
+        for (int y=0;y<12;y++) for (int x=0;x<12;x++)
+            delta+=Color.red(gray.getPixel(122+x,54+y))-Color.red(gray.getPixel(x,y));
+        assertTrue(delta>6*144);
+        for (int height:new int[]{1,63,64,65}) {
+            Bitmap edge=Bitmap.createBitmap(1,height,Bitmap.Config.ARGB_8888);
+            edge.eraseColor(Color.GRAY);
+            Bitmap output=Recipe.sample(edge,Look.HP5);
+            assertEquals(255,Color.alpha(output.getPixel(0,height-1)));
+        }
     }
 
     @Test public void frameStaysUprightForExifRotationAndReflection() throws Exception {
@@ -117,7 +126,7 @@ public class AndroidPipelineTest {
     @Test public void corruptSourceIsNeverPublishedAsAnEdit() throws Exception {
         File input = PhotoFiles.target(context,false);
         Files.write(input.toPath(),new byte[]{3,1,4});
-        assertThrows(IOException.class,() -> PhotoFiles.render(input,new Recipe(Look.AMBER,80,true,false,0,1)));
+        assertThrows(IOException.class,() -> PhotoFiles.render(input,new Recipe(Look.GOLD,80,true,false,0,1)));
         assertEquals(3,input.length());
     }
 
@@ -197,9 +206,9 @@ public class AndroidPipelineTest {
                 for (boolean open : new boolean[]{false,true}) {
                     ui.tray.setVisibility(open ? View.VISIBLE : View.GONE);
                     ui.filmMode = open;
-                    ui.showLook(open ? Look.BLUE : Look.CRISP,80);
-                    assertEquals(open ? View.VISIBLE : View.GONE,ui.samples.findViewWithTag(Look.NOIR).getVisibility());
-                    assertEquals(open ? View.GONE : View.VISIBLE,ui.samples.findViewWithTag(Look.PORTRAIT).getVisibility());
+                    ui.showLook(open ? Look.VISION : Look.SONY,80);
+                    assertEquals(open ? View.VISIBLE : View.GONE,ui.samples.findViewWithTag(Look.HP5).getVisibility());
+                    assertEquals(open ? View.GONE : View.VISIBLE,ui.samples.findViewWithTag(Look.CANON).getVisibility());
                     int w = size[0],h = size[1];
                     ui.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),
                             View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));

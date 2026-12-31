@@ -13,7 +13,7 @@ import static android.view.ViewGroup.LayoutParams.*;
 
 /** The preview bounds also define CameraX's ViewPort. Opening a panel never resizes it. */
 final class Finder extends FrameLayout {
-    static final int WHITE = 0xfff7f6f1, GOLD = 0xffffb552, MUTED = 0xffb7b8bb, GLASS = 0xb018191a;
+    static final int WHITE = 0xfff7f6f1, GOLD = 0xffffcd71, MUTED = 0xffb7b8bb, GLASS = 0xb018191a;
     static final String FLIP = "M3 10a9 9 0 0 1 15.8 -4L21 9m0 -6v6h-6M21 14a9 9 0 0 1 -15.8 4L3 15m0 6v-6h6M15 12a3 3 0 1 1 -6 0a3 3 0 1 1 6 0";
     static final String FLASH = "M14.5 2L5 13h6l-1.5 9L19 10h-6z";
     static final String OFF = "M3 3l18 18M9 8l-4 5h6l-1.5 9 5.5-7M11 6l3.5-4-1.5 8h6l-2 2.5";
@@ -23,28 +23,31 @@ final class Finder extends FrameLayout {
     static final String MIC = "M15 5v7a3 3 0 1 1-6 0V5a3 3 0 1 1 6 0M5 11v1a7 7 0 0 0 14 0v-1M12 19v3";
     final PreviewView preview;
     final FrameLayout stage;
-    final LinearLayout top, bottom, modes, zoom, tray, samples, ev;
+    final LinearLayout top, bottom, modes, zoom, tray, samples;
+    final Meter meter;
+    final ImageView cover;
     final HorizontalScrollView zoomScroll, sampleScroll;
     final Overlay overlay;
     final ZoomScale ruler;
     final Shutter shutter;
-    final IconButton flash, more, flip;
+    final IconButton flash, more, flip, format;
     final TextView digital, film, filter, currentZoom, logo;
-    final Switch frame;
     final LinearLayout stocks;
-    static final int INK=0xff20252a, SILVER=0xffe2e6e7, COPPER=0xffffac71, BLUE=0xff2556bb, BROWN=0xff211f1d;
+    static final int MINT=0xffa3ead5, HONEY=0xffffc780, GRAPHITE=0xff101416, CHARCOAL=0xff181613;
+    static final String DIGITAL_BODY="M3 6h18v13H3zM5 4h5M17 8h2M15 13a3.6 3.6 0 1 1-7.2 0a3.6 3.6 0 1 1 7.2 0";
+    static final String ROLL="M4 5h10v15H4zM7 3h4M6 22h6M14 8h6v11h-6M17 11h.1M17 16h.1";
     static final String CAMERA_ICON = "M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0a4 4 0 1 1 8 0";
     static final String VIDEO = "M3 6h12v12H3zM15 10l6-4v12l-6-4";
-    int accent() { return filmMode ? COPPER : BLUE; }
-    int ink() { return filmMode ? WHITE : INK; }
-    int body() { return filmMode ? BROWN : SILVER; }
-    private boolean overImage;
+    int accent() { return filmMode ? HONEY : MINT; }
+    int ink() { return WHITE; }
+    int body() { return filmMode ? CHARCOAL : GRAPHITE; }
+    boolean overImage;
     private boolean themed;
     private boolean previousFilm;
     private boolean previousWide;
     boolean filmMode;
-    final TextView ratio, photo, movie, amount, bias, status, counter;
-    final SeekBar strength, exposure;
+    final TextView amount, status, counter;
+    final SeekBar strength;
     final ImageView recent;
     final View blink;
     Runnable onGeometry;
@@ -63,9 +66,16 @@ final class Finder extends FrameLayout {
         preview = new PreviewView(context);
         preview.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
         preview.setScaleType(PreviewView.ScaleType.FILL_CENTER);
+        stage.setMotionEventSplittingEnabled(false);
         stage.addView(preview,fill());
+        cover=new ImageView(context);
+        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        cover.setVisibility(GONE);
+        stage.addView(cover,fill());
         overlay = new Overlay(context);
         stage.addView(overlay,fill());
+        meter=new Meter(context);
+        stage.addView(meter,fill());
         blink = new View(context);
         blink.setBackgroundColor(Color.BLACK);
         blink.setAlpha(0);
@@ -75,7 +85,7 @@ final class Finder extends FrameLayout {
         addView(top);
         flash = new IconButton();
         icon(flash,OFF,"플래시 끔",WHITE);
-        ratio = label("3:4",15);
+
         logo = label("Untitled",22);
         logo.setTypeface(Typeface.create("serif",Typeface.BOLD_ITALIC));
         logo.setLetterSpacing(-.04f);
@@ -99,18 +109,17 @@ final class Finder extends FrameLayout {
         flip = new IconButton();
         flip.setBackground(round(0xff242526,32));
         icon(flip,FLIP,"전면·후면 전환",WHITE);
-        photo = new IconButton();
-        movie = new IconButton();
+        format = new IconButton();
         modes = row();
         stocks = row();
-        stocks.setPadding(dp(3),dp(3),dp(3),dp(3));
-        stocks.addView(digital,dp(76),dp(38));
-        stocks.addView(film,dp(59),dp(38));
+        stocks.setPadding(0,0,0,0);
+        stocks.addView(digital,dp(78),dp(48));
+        stocks.addView(film,dp(64),dp(48));
         modes.addView(stocks,WRAP_CONTENT,WRAP_CONTENT);
         modes.addView(filter,dp(159),dp(44));
         addView(modes);
         zoom = row();
-        zoom.setBackground(round(GLASS,26));
+        zoom.setBackground(round(0x99070808,26));
         zoomScroll = scroll(zoom);
         stage.addView(zoomScroll);
         currentZoom = label("",13);
@@ -122,14 +131,6 @@ final class Finder extends FrameLayout {
         LayoutParams scale = at(dp(288),dp(66),BOTTOM|CENTER_HORIZONTAL,0);
         scale.bottomMargin = dp(66);
         stage.addView(ruler,scale);
-        ev = row();
-        ev.setBackground(round(0xd8161719,24));
-        bias = label("EV 0",13);
-        exposure = new SeekBar(context);
-        ev.addView(bias,dp(86),dp(48));
-        ev.addView(exposure,dp(146),dp(48));
-        ev.setVisibility(GONE);
-        stage.addView(ev,at(dp(232),dp(48),TOP|CENTER_HORIZONTAL,12));
         tray = row();
         tray.setOrientation(LinearLayout.VERTICAL);
         tray.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -141,14 +142,15 @@ final class Finder extends FrameLayout {
         LinearLayout line = row();
         amount = label("",13);
         strength = new SeekBar(context);
-        line.addView(amount,dp(62),dp(48));
+        TextView intensity=label("강도",12);
+        intensity.setTextColor(MUTED);
+        intensity.setFocusable(false);
+        line.addView(intensity,dp(48),dp(48));
         line.addView(strength,new LinearLayout.LayoutParams(0,dp(48),1));
-        line.setPadding(dp(8),0,dp(12),0);
-        frame = new Switch(context);
-        frame.setSwitchPadding(dp(5));
-        frame.setTextColor(WHITE);
-        frame.setTextSize(11);
-        line.addView(frame,dp(113),dp(48));
+        line.addView(amount,dp(52),dp(48));
+        amount.setTypeface(Typeface.MONOSPACE);
+        amount.setFocusable(false);
+        line.setPadding(dp(10),0,dp(10),0);
         tray.addView(line,MATCH_PARENT,dp(48));
         tray.setVisibility(GONE);
         addView(tray);
@@ -247,9 +249,12 @@ final class Finder extends FrameLayout {
         stocks.setOrientation(orientation);
         for (TextView stock : new TextView[]{digital,film})
             stock.getLayoutParams().width = dp(horizontalScreen ? 60 : stock==film ? 62 : 77);
-        for (View button : new View[]{flash,ratio,logo,photo,movie,more}) {
-            top.addView(button,horizontalScreen ? new LinearLayout.LayoutParams(MATCH_PARENT,0,button==logo ? 1.4f : 1)
-                    : new LinearLayout.LayoutParams(0,dp(46),button==logo ? 1.88f : 1));
+        // Keep the wordmark centered when the flash is unavailable.
+        for (View button:new View[]{flash,new Space(getContext()),logo,format,more}) {
+            boolean center=button==logo;
+            int size=center ? 0 : dp(52);
+            top.addView(button,horizontalScreen ? new LinearLayout.LayoutParams(MATCH_PARENT,size,center?1:0)
+                    : new LinearLayout.LayoutParams(size,dp(50),center?1:0));
         }
         for (View view : new View[]{recent,shutter,flip}) {
             if (bottom.getChildCount() > 0) bottom.addView(new Space(getContext()),new LinearLayout.LayoutParams(0,0,1));
@@ -282,7 +287,8 @@ final class Finder extends FrameLayout {
             if (wide) header = 0;
             overImage = wide;
             theme();
-            logo.setTextSize(side ? 14 : minor<dp(350) ? 17 : 21);
+            logo.setTextSize(side ? 14 : minor<dp(350) ? 18 : 22);
+            logo.setMaxLines(1);
             int available = Math.max(1,major-header-footer);
             int length = Math.min(Math.round(minor*aspect),available);
             int breadth = Math.max(1,Math.round(length/aspect));
@@ -292,8 +298,10 @@ final class Finder extends FrameLayout {
             if (side) box.setMarginStart(header + gap);
             else box.topMargin = header + gap;
             stage.setLayoutParams(box);
-            top.setLayoutParams(side ? at(dp(62),MATCH_PARENT,START,0) : at(MATCH_PARENT,dp(52),TOP,0));
-            ((LayoutParams)ev.getLayoutParams()).topMargin = dp(wide ? 58 : 12);
+            LayoutParams tools=side ? at(dp(62),MATCH_PARENT,START,0) : at(MATCH_PARENT,dp(52),TOP,0);
+            if (!side && !wide) tools.topMargin=gap/2;
+            top.setLayoutParams(tools);
+
             ((LayoutParams)counter.getLayoutParams()).topMargin = dp(wide ? 58 : 10);
             bottom.setLayoutParams(side ? at(dp(96),Math.min(minor,dp(340)),END|CENTER_VERTICAL,0)
                     : at(Math.min(minor,dp(340)),dp(96),BOTTOM|CENTER_HORIZONTAL,0));
@@ -303,10 +311,10 @@ final class Finder extends FrameLayout {
             else modeBox.bottomMargin = dp(96);
             modes.setLayoutParams(modeBox);
             filter.getLayoutParams().width = side ? dp(70) : Math.min(dp(400),minor)-dp(162);
-            filter.getLayoutParams().height = dp(side ? 92 : 46);
+            filter.getLayoutParams().height = dp(side ? 96 : 48);
             filter.setTextSize(side ? 11 : minor<dp(350) ? 13 : 15);
             styleTitle();
-            zoomScroll.setLayoutParams(at(WRAP_CONTENT,dp(46),BOTTOM|CENTER_HORIZONTAL,0));
+            zoomScroll.setLayoutParams(at(WRAP_CONTENT,dp(48),BOTTOM|CENTER_HORIZONTAL,0));
             LayoutParams drawer = at(side ? length : MATCH_PARENT,dp(124),BOTTOM,0);
             if (side) drawer.setMarginStart(header+gap);
             else drawer.bottomMargin=footer;
@@ -318,20 +326,37 @@ final class Finder extends FrameLayout {
     }
 
     void setMode(boolean video, boolean recording) {
-        int selected = overImage ? WHITE : ink();
-        int passive = overImage ? 0xffc0c1c2 : filmMode ? 0xffaaa39b : 0xff6e777e;
-        icon((IconButton)photo,CAMERA_ICON,"사진",video ? passive : selected);
-        icon((IconButton)movie,VIDEO,"동영상",video ? selected : passive);
-        int bg = overImage || filmMode ? 0x32ffffff : 0x200e2240;
-        photo.setBackground(video ? null : round(bg,14));
-        movie.setBackground(video ? round(bg,14) : null);
-        photo.setSelected(!video);
-        movie.setSelected(video);
+        if (format.symbol==null || shutter.video!=video || format.getCurrentTextColor()!=ink()) {
+            icon(format,video ? VIDEO : CAMERA_ICON,video ? "동영상 · 사진으로 전환" : "사진 · 동영상으로 전환",ink());
+            format.setText(video ? "동영상" : "사진");
+        }
+        format.setSelected(video);
         modes.setVisibility(recording ? INVISIBLE : VISIBLE);
         shutter.video = video;
         shutter.recording = recording;
         shutter.setContentDescription(recording ? "녹화 종료" : video ? "녹화 시작" : "사진 촬영");
         shutter.invalidate();
+    }
+
+    void coverLensChange() {
+        cover.animate().cancel();
+        try {
+            Bitmap still=preview.getBitmap();
+            if (still==null) return;
+            cover.setImageBitmap(still);
+            cover.setAlpha(1);
+            cover.setVisibility(VISIBLE);
+        } catch (RuntimeException | OutOfMemoryError ignored) {
+            cover.setVisibility(GONE);
+        }
+    }
+
+    void reveal() {
+        if (cover.getVisibility()!=VISIBLE) return;
+        cover.animate().alpha(0).setDuration(110).withEndAction(() -> {
+            cover.setVisibility(GONE);
+            cover.setImageDrawable(null);
+        }).start();
     }
 
     void previewColor(float[] matrix) {
@@ -387,33 +412,36 @@ final class Finder extends FrameLayout {
         top.setBackgroundColor(overImage ? 0x80000000 : Color.TRANSPARENT);
         icon(more,MORE,"촬영 설정",text);
         icon(flip,FLIP,"전면·후면 전환",ink());
-        flip.setBackground(round(filmMode ? 0xff393531 : 0xffcbd1d4,27));
-        ratio.setTextColor(text);
+        flip.setBackground(round(0x16ffffff,27));
         logo.setTextColor(text);
-        stocks.setBackground(round(filmMode ? 0xff121110 : 0xffc7cdd0,13));
-        for (TextView mode : new TextView[]{digital,film}) {
-            boolean chosen = (mode==film)==filmMode;
+        stocks.setBackground(round(0x0fffffff,24));
+        for (TextView mode:new TextView[]{digital,film}) {
+            boolean chosen=(mode==film)==filmMode;
             mode.setSelected(chosen);
-            mode.setLetterSpacing(.04f);
+            mode.setTextSize(11);
             mode.setTypeface(Typeface.create("sans-serif-medium",Typeface.BOLD));
-            mode.setBackground(chosen ? round(filmMode ? COPPER : 0xfffbfdff,10) : null);
-            mode.setTextColor(chosen ? (filmMode ? BROWN : BLUE) : filmMode ? 0xffbfb7ac : 0xff434c54);
+            mode.setLetterSpacing(.045f);
+            mode.setBackground(chosen ? round(accent(),24) : null);
+            mode.setTextColor(chosen ? body() : MUTED);
         }
+        logo.setTextColor(WHITE);
         filter.setTextColor(ink());
         filter.setTypeface(Typeface.create(filmMode ? "serif" : "sans-serif-medium",
                 filmMode ? Typeface.BOLD_ITALIC : Typeface.NORMAL));
-        int bright=filmMode ? COPPER : 0xff92c2ff;
-        android.content.res.ColorStateList tint=android.content.res.ColorStateList.valueOf(bright);
+        tray.setBackgroundColor(filmMode ? 0xfa201c18 : 0xfa14191b);
+        android.content.res.ColorStateList tint=android.content.res.ColorStateList.valueOf(accent());
         strength.setThumbTintList(tint);
         strength.setProgressTintList(tint);
-        frame.setThumbTintList(new android.content.res.ColorStateList(
-                new int[][]{{android.R.attr.state_checked},{}},new int[]{bright,0xffacaeb0}));
-        frame.setTrackTintList(android.content.res.ColorStateList.valueOf(0xff646464));
+        amount.setTextColor(accent());
+        for (int i=0;i<zoom.getChildCount();i++) {
+            TextView stop=(TextView)zoom.getChildAt(i);
+            if (stop.isSelected()) stop.setTextColor(accent());
+        }
         setMode(shutter.video,shutter.recording);
     }
 
     int toolColor(boolean enabled) {
-        return overImage ? (enabled ? COPPER : WHITE) : enabled ? accent() : ink();
+        return enabled ? GOLD : ink();
     }
 
     void showLook(Look look, int value) {
@@ -423,7 +451,7 @@ final class Finder extends FrameLayout {
         activeLook = look;
         styleTitle();
         filter.setContentDescription("스타일 " + look.label);
-        frame.setText(filmMode ? "테두리" : "날짜");
+
         strength.setEnabled(!raw);
         strength.setProgress(raw ? 0 : value);
         amount.setText(raw ? "원본" : value+"%");
@@ -434,19 +462,18 @@ final class Finder extends FrameLayout {
             item.setVisibility(sample==Look.CLEAN || sample.film()==filmMode ? VISIBLE : GONE);
             item.setSelected(selected);
             item.setTextColor(selected ? 0xff121313 : WHITE);
-            item.setBackground(selected ? round(filmMode ? COPPER : 0xffa6ceff,9) : null);
+            item.setBackground(selected ? round(accent(),8) : null);
         }
     }
 
     private void styleTitle() {
         String name=activeLook.label;
         filter.setText(name+(landscape ? "\n" : "   ")+(tray.getVisibility()==VISIBLE ? "⌄" : "⌃"));
-        GradientDrawable chip=round(activeLook.swatch,filmMode ? 2 : 8);
-        chip.setSize(dp(14),dp(14));
+        Drawable chip=new Symbol(filmMode ? ROLL : DIGITAL_BODY,accent());
         filter.setCompoundDrawablesWithIntrinsicBounds(landscape ? null : chip,landscape ? chip : null,null,null);
         filter.setCompoundDrawablePadding(dp(4));
         int inset = landscape ? 0 : Math.max(dp(6),
-                (filter.getLayoutParams().width - dp(25) - (int)filter.getPaint().measureText(filter.getText().toString()))/2);
+                (filter.getLayoutParams().width - dp(34) - (int)filter.getPaint().measureText(filter.getText().toString()))/2);
         filter.setPadding(inset,0,inset,0);
     }
 
@@ -460,11 +487,11 @@ final class Finder extends FrameLayout {
             item.setOnClickListener(v -> choose.accept(look));
             samples.addView(item,dp(88),dp(72));
         }
-        swatches(null);
+        swatches(null,Runnable::run);
     }
 
     // Snapshot only on opening. The TextureView bitmap precedes the layer's color effect.
-    void swatches(Bitmap scene) {
+    void swatches(Bitmap scene,java.util.concurrent.Executor worker) {
         int w=dp(76), h=dp(42);
         Bitmap small=null;
         if (scene!=null) small=android.media.ThumbnailUtils.extractThumbnail(scene,w,h);
@@ -473,9 +500,9 @@ final class Finder extends FrameLayout {
             Look look=(Look)item.getTag();
             Drawable swatch;
             if (small!=null) {
-                swatch=new BitmapDrawable(getResources(),small);
-                float[] matrix=look.matrix(100);
-                if (matrix!=null) swatch.setColorFilter(new ColorMatrixColorFilter(matrix));
+                if (item.getVisibility()==GONE) continue;
+                thumbnail(item,small,look,worker);
+                continue;
             } else {
                 GradientDrawable bar=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                         new int[]{0xff1a1c22,look.swatch,0xfff9efe2});
@@ -485,6 +512,28 @@ final class Finder extends FrameLayout {
             }
             item.setCompoundDrawablesWithIntrinsicBounds(null,swatch,null,null);
         }
+    }
+
+    // Give immediate feedback with the matrix, then refine away from the UI thread.
+    // The interim drawable identifies this specific request, even after reopening.
+    static void thumbnail(TextView item,Bitmap small,Look look,java.util.concurrent.Executor worker) {
+        BitmapDrawable interim=new BitmapDrawable(item.getResources(),small);
+        float[] matrix=look.matrix(100);
+        if (matrix!=null) interim.setColorFilter(new ColorMatrixColorFilter(matrix));
+        item.setCompoundDrawablesWithIntrinsicBounds(null,interim,null,null);
+        if (matrix==null) return;
+        worker.execute(() -> {
+            Bitmap output;
+            try { output=Recipe.sample(small,look); }
+            catch (RuntimeException | OutOfMemoryError unavailable) { return; }
+            Runnable apply=() -> {
+                if (item.getCompoundDrawables()[1]==interim)
+                    item.setCompoundDrawablesWithIntrinsicBounds(null,
+                            new BitmapDrawable(item.getResources(),output),null,null);
+            };
+            if (android.os.Looper.myLooper()==android.os.Looper.getMainLooper()) apply.run();
+            else item.post(apply);
+        });
     }
 
     final class Symbol extends Drawable {
@@ -515,47 +564,17 @@ final class Finder extends FrameLayout {
     final class Shutter extends View {
         boolean video, recording;
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private LinearGradient cap;
-        private int finish = -1;
-        @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) { cap=null; }
         Shutter(Context c) { super(c); setFocusable(true); }
         @Override protected void onDraw(Canvas c) {
-            float x = getWidth()/2f, y = getHeight()/2f;
-            float d=getResources().getDisplayMetrics().density;
+            float x=getWidth()/2f,y=getHeight()/2f, d=getResources().getDisplayMetrics().density;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(recording ? 0xfffe6454 : accent());
+            paint.setStrokeWidth(2.5f*d);
+            c.drawCircle(x,y,37*d,paint);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(filmMode ? 0xff0c0c0b : 0xffaab2b6);
-            c.drawCircle(x,y,40*d,paint);
-            paint.setStrokeWidth(1.2f*d);
-            for(int i=0;i<60;i++) {
-                boolean mark=i%5==0;
-                paint.setColor(i==0 ? accent() : filmMode ? 0xff93887a : 0xff565f63);
-                c.drawLine(x,y-39*d,x,y-(mark ? 34:37)*d,paint);
-                c.rotate(6,x,y);
-            }
-            paint.setColor(0xff111315);
-            c.drawCircle(x,y,33*d,paint);
-            if (recording) {
-                paint.setColor(0xffff664a);
-                c.drawRoundRect(x-14*d,y-14*d,x+14*d,y+14*d,6*d,6*d,paint);
-            } else {
-                int surface = video ? 2 : filmMode ? 1 : 0;
-                if (cap==null || finish!=surface) {
-                    finish=surface;
-                    cap=new LinearGradient(0,y-30*d,0,y+30*d,video ? 0xffff8566 : filmMode ? 0xffffe0b9 : 0xffffffff,
-                            video ? 0xffcb3028 : filmMode ? 0xffe99253 : 0xffc6cfd6,Shader.TileMode.CLAMP);
-                }
-                paint.setShader(cap);
-                c.drawCircle(x,y,(isPressed()?26:30)*d,paint);
-                paint.setShader(null);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setColor(0x91ffffff);
-                c.drawCircle(x,y,(isPressed()?25:29)*d,paint);
-                if (!filmMode && !video) {
-                    paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(BLUE);
-                    c.drawCircle(x,y,4*d,paint);
-                }
-            }
+            paint.setColor(video ? 0xffff5a4b : filmMode ? 0xfff6ead5 : 0xfff5f9fa);
+            if (recording) c.drawRoundRect(x-14*d,y-14*d,x+14*d,y+14*d,5*d,5*d,paint);
+            else c.drawCircle(x,y,(isPressed() ? 27 : 31)*d,paint);
         }
         @Override protected void drawableStateChanged() { super.drawableStateChanged(); invalidate(); }
     }
@@ -564,8 +583,7 @@ final class Finder extends FrameLayout {
         final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
         boolean grid;
         Recipe recipe;
-        float x = -1,y;
-        int focusColor;
+
         Overlay(Context c) { super(c); }
         @Override protected void onDraw(Canvas c) {
             if (recipe != null) recipe.drawFrame(c,getWidth(),getHeight());
@@ -578,13 +596,6 @@ final class Finder extends FrameLayout {
                     c.drawLine(a,0,a,getHeight(),pen);
                     c.drawLine(0,b,getWidth(),b,pen);
                 }
-            }
-            if (x >= 0) {
-                pen.setStyle(Paint.Style.STROKE);
-                pen.setColor(focusColor);
-                pen.setStrokeWidth(dp(1.5f));
-                float r = dp(26);
-                c.drawRoundRect(x-r,y-r,x+r,y+r,dp(7),dp(7),pen);
             }
         }
     }

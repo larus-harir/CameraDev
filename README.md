@@ -21,6 +21,8 @@ AI의 도움을 받아 직접 구상하고 개발하면서, 이것저것 시도�
 
 ### Android 촬영 검수판
 
+[무제 1.4 APK](https://raw.githubusercontent.com/larus-harir/CameraDev/gh-pages/downloads/v1.4.0-test.6/Untitled.apk) · [조작 영상](https://raw.githubusercontent.com/larus-harir/CameraDev/gh-pages/downloads/v1.4.0-test.6/Final.mp4) · [검수 보고서 및 프로파일 비교](docs/untitled-1.4.md)
+
 전면 재설계한 Android 앱은 [android-native](android-native)에서 빌드합니다. 기존 Flutter 프로젝트의 실행 경로는 유지됩니다. 두 앱의 테스트 설치 ID가 달라 비교할 수 있습니다.
 
 JDK 17, Android SDK Platform 36과 Build Tools 35.0.0이 필요합니다. Android Studio에서 해당 폴더를 열거나 ANDROID_HOME을 지정하고 실행합니다.

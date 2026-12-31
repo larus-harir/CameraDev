@@ -19,6 +19,7 @@ import static androidx.camera.core.ImageCapture.*;
 @OptIn(markerClass = ExperimentalCamera2Interop.class)
 final class CameraSession {
     record Lens(CameraInfo info, String id, String physical, float factor, String description) {
+        String key() { return id+"/"+physical; }
         String title() {
             if (factor <= 0) return "추가 렌즈";
             if (physical == null && factor == 1) return "기본";
@@ -27,8 +28,8 @@ final class CameraSession {
         }
     }
 
-    // Compare field of view, not focal lengths alone. A physical output is
-    // requested explicitly only on a lens tap. Pinching stays on one graph.
+    // A physical CameraInfo in CameraX 1.6.2 throws on getIntrinsicZoomRatio().
+    // Use static metadata as an estimate, never as an optical switching promise.
     static float equivalent(float mm, float sensorWidth) {
         return mm > 0 && sensorWidth > 0 ? mm * 36 / sensorWidth : 0;
     }
@@ -39,16 +40,28 @@ final class CameraSession {
         return sensor == null || mm == null || mm.length == 0 ? 0 : equivalent(mm[0],sensor.getWidth());
     }
 
+    static boolean childOf(CameraInfo parent,String id) {
+        if (Build.VERSION.SDK_INT>=29) for (CameraInfo sensor:parent.getPhysicalCameraInfos())
+            if (id.equals(Camera2CameraInfo.from(sensor).getCameraId())) return true;
+        return false;
+    }
+
     static List<Lens> cameras(ProcessCameraProvider provider, int facing) {
         List<Lens> list = new ArrayList<>();
-        float base = 0;
+
+        float primaryMm=0;
         for (CameraInfo info : provider.getAvailableCameraInfos()) {
             if (info.getLensFacing() != facing) continue;
             Camera2CameraInfo metadata = Camera2CameraInfo.from(info);
             String id = metadata.getCameraId();
             float eq = equivalent(metadata);
-            if (list.isEmpty()) base = eq;
-            float factor = list.isEmpty() ? 1 : base > 0 ? eq/base : 0;
+            if (list.isEmpty()) primaryMm=eq;
+            float factor=1;
+            if (!list.isEmpty()) {
+                try { factor=info.getIntrinsicZoomRatio(); }
+                catch (UnsupportedOperationException ignored) { factor=0; }
+                if (factor<=0 && primaryMm>0) factor=eq/primaryMm;
+            }
             list.add(new Lens(info,id,null,factor,"카메라 " + id + focal(eq)));
         }
         if (Build.VERSION.SDK_INT >= 29) {
@@ -61,7 +74,7 @@ final class CameraSession {
                     String inner = sensor.getCameraId();
                     if (!seen.add(inner)) continue;
                     float eq = equivalent(sensor);
-                    children.add(new Lens(parent.info,parent.id,inner,base > 0 ? eq/base : 0,
+                    children.add(new Lens(parent.info,parent.id,inner,primaryMm>0 ? eq/primaryMm : 0,
                             "센서 " + parent.id + "/" + inner + focal(eq)));
                 }
                 children.sort(Comparator.comparing(Lens::physical));
